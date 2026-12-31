@@ -149,3 +149,12 @@ jobs:
             git commit -m "chore: weekly reports ${DATE} [skip ci]"
             git push
           fi
+
+      - name: Alert on failure
+        if: failure() && env.PREVIEW != 'true'
+        run: |
+          if [ -n "$LT_NOTIFY_WEBHOOK" ]; then
+            python -m lt_screener notify --text "⚠️ lt-screener 自动更新失败（基准日 ${DATE:-未知}）\nrun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\n请检查 Actions 日志定位失败步骤。"
+          else
+            echo "LT_NOTIFY_WEBHOOK secret 未配置，跳过失败告警"
+          fi
