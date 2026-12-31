@@ -24,6 +24,8 @@ def detect_kind(url: str) -> str:
         return "wecom"
     if "oapi.dingtalk.com" in u:
         return "dingtalk"
+    if "ntfy.sh" in u or "ntfy." in u:
+        return "ntfy"
     return "generic"
 
 
@@ -91,12 +93,22 @@ def push(
         return {"ok": True, "kind": k, "dry_run": True, "chars": chars}
     if not url:
         return {"ok": False, "kind": k, "skipped": True, "reason": f"未配置 {WEBHOOK_ENV}", "chars": chars}
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8"},
-        method="POST",
-    )
+    # ntfy.sh 用纯文本 body + X-Title 头，而非 JSON（否则会显示成 {"text": ...} 字面量）
+    # 注意：HTTP header 值 urllib 按 latin-1 编码，标题须用 ASCII，避免中文报编码错
+    if k == "ntfy":
+        req = urllib.request.Request(
+            url,
+            data=t.encode("utf-8"),
+            headers={"Content-Type": "text/plain; charset=utf-8", "X-Title": "lt-screener alert"},
+            method="POST",
+        )
+    else:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = r.read().decode("utf-8", "ignore")

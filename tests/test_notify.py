@@ -60,6 +60,8 @@ class TestNotify(unittest.TestCase):
         self.assertEqual(notify.detect_kind("https://open.feishu.cn/open-apis/bot/v2/hook/xxx"), "feishu")
         self.assertEqual(notify.detect_kind("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x"), "wecom")
         self.assertEqual(notify.detect_kind("https://oapi.dingtalk.com/robot/send?access_token=x"), "dingtalk")
+        self.assertEqual(notify.detect_kind("https://ntfy.sh/lt-alert"), "ntfy")
+        self.assertEqual(notify.detect_kind("https://ntfy.example.com/foo"), "ntfy")
         self.assertEqual(notify.detect_kind(self.url), "generic")
 
     def test_build_payload_by_kind(self) -> None:
@@ -79,6 +81,13 @@ class TestNotify(unittest.TestCase):
         self.assertEqual(rep["kind"], "generic")
         self.assertEqual(rep["status"], 200)
         self.assertEqual(_RECEIVED[0], {"text": "周报摘要"})
+
+    def test_push_ntfy_uses_plain_text(self) -> None:
+        # ntfy 应发纯文本 body（不是 JSON），否则客户端会显示 {"text": ...} 字面量
+        rep = notify.push("告警内容", webhook=self.url, kind="ntfy")
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["kind"], "ntfy")
+        self.assertEqual(_RECEIVED[0], {"raw": "告警内容"})
 
     def test_push_business_error_is_failure(self) -> None:
         _RESP.clear()
