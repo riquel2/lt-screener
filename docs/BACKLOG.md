@@ -1,0 +1,234 @@
+# lt-screener 借鉴清单（BACKLOG）
+
+> 来源：16 个参考仓库逐一手读代码 + 实跑测试后的结论汇总（2026-12-31）。
+> 证据：`../_refs/<repo>/`，评估要点见 `../.workbuddy/memory/2026-12-30.md` 与 `2026-12-31.md`。
+> 状态图例：`[ ]` 未做 / `[~]` 进行中 / `[x]` 已完成。
+> 原则：**只借方法与口径，不抄无 LICENSE 仓库的代码**（left-stock-screener、nextday-stock-pool 均无 LICENSE）。
+
+---
+
+## P0 —— 小改动、半天内、每条都有现成对照实现
+
+### P0-1 涨跌停判定改用精确价（Decimal 到分 + 板块/ST）
+
+- [x] 已完成（2026-12-31）
+- **落地**：`paper.py` 新增 `limit_price()`（`Decimal` + `ROUND_HALF_UP`）与 `_recover_prev_close()`（旧快照无 `prev_close` 时用 close+pct 反推）；`_tradable(side, code, name, metrics, price)` 改为「成交价 vs 精确涨跌停价」比较；`limit_tolerance` 配置项删除。快照 `metrics` 新增 `prev_close`。
+- **回归**：`test_limit_price_decimal_exact`（1.15→1.27、2.01±5%、20cm、30cm）、`test_limit_boundary_exact_cent`（10.98 可买 / 11.00 不可买）、`test_st_and_chinext_limits`。
+- **来源（两仓独立实现）**：Vibe-Research `backtest/engines/china_a.py`；stock-analysis-plugin `tools/anomaly_detect.py::calc_limit_price` + `limit_pct`（注释里那句 `floor(x*100+0.5)/100` 已过期，勿照抄注释，以 Decimal 实现为准）。
+- **对照实测**：100~5000 分 × 10%/20%/5% × 涨跌共 29,400 组，Decimal + `ROUND_HALF_UP` 与交易所口径 0 误差；浮点 `1.15*1.1=1.2649999…` 会错订成 1.26（应为 1.27）。
+- **我们现状**：`src/lt_screener/paper.py::_tradable` 用 `pct >= lim - 0.3` 粗判 → 会把 +9.7% 的主板未涨停票误判成"涨停不可买"。
+- **做法**：
+  - 用快照里的 `prev_close` / `price`，按代码前缀判板块（60/00 主板 10%、30/68 20%、8/4 北交所 30%、名称含 ST 的主板 5%）；
+  - `Decimal(str(prev)) * (1 ± Decimal(str(pct)))`，`quantize(Decimal("0.01"), ROUND_HALF_UP)`；
+  - 可买条件：`price < up_limit`（一字涨停不可买）；可卖条件：`price > down_limit`。
+- **验收**：`tests/test_paper.py` 补「prev 10.00 → 现价 10.98 可买 / 现价 11.00 不可买」两条回归 + 一条 20cm 与一条 ST 5% 用例；全量 pytest 绿。
+
+### P0-2 调仓成交价口径：D-1 信号 + D 开盘价（或显式标注乐观假设）
+
+- [x] 已完成（2026-12-31）
+- **落地**：快照/腾讯行情补 `open`、`prev_close`；`rebalance(..., signal_date=, prev_trade_date=, adjust_factors=)` 支持「信号日 < 调仓日 → 用 `open` 成交、`close` 盯市」，否则降级 `same_close`；`nav` 新增 `signal_date` / `price_basis` / `xd_codes` 三列（旧库打开自动 `ALTER TABLE` 迁移并回填 `close_same_day`）；CLI `rebalance` 自动取 `store.prev_date()` 作信号日，新增 `--signal-date`、`--no-adjust`；报告按口径动态生成提示（同收盘时顶部显式标注「乐观假设」）；`fetch_index_close(on_date=)` 修正基准取数为「当天 bar 而非最新 bar」。
+- **回归**：`test_open_exec_when_signal_day_is_earlier`、`test_same_close_fallback_is_labelled`、`test_migrate_legacy_nav_table`、`TestCliRebalance.test_signal_date_and_basis`；2026-12-30 首期账本重建后与改前逐字段一致（equity 998,760.96 / cash 61,176.96 / 15 持仓 / 15 笔 / 费用 244.04 / 基准值一致）。
+- **来源（五仓同向）**：plugin `tools/_backtest_portfolio.py` 默认 `next_open`，`same_close` 自己标 `can overstate executable returns`；left-stock-screener raw 锚定 bar + anchor+1；nextday-stock-pool 第 281 轮自曝并修掉（1500 日 20979% → 4003%）；Astock-Homecoming「信号当日收盘价成交」；myhhub 买入价 = 信号日收盘。
+- **我们现状**：`src/lt_screener/cli.py::cmd_paper_rebalance` 传 `as_of` 的快照与排名，`paper.rebalance` 用 D 日 `close` 成交；但快照 15:xx 才生成，D 收盘已过 → 典型 same_close 乐观偏差。
+- **做法（二选一，推荐 A）**：
+  - A. `rebalance` 信号取 `latest_date` 的**前一交易日**快照排名，成交价取 `as_of` 当日 `open`（快照行里补 `open` 字段，或用 `tencent.fetch_kline` 取当日开盘）；
+  - B. 保持现状但报告顶部固定注明「按信号日收盘价成交，为乐观假设，实盘存在 T+1 开盘缺口」。
+- **验收**：改 A 后重跑首期建仓，账本总资产/费用/净值数字变化在报告里对比记录；同日重复调仓的去重逻辑保持（已有 nav 主键检查）。
+- **注意**：这会改动已建仓的首期账本数字，需 `paper init --reset` 重来一遍。
+
+### P0-3 数据层：覆盖率闸门 + no_trade 单列 + 除权标记
+
+- [x] 已完成（2026-12-31）
+- **落地**：`snapshot.py` 新增 `board_of()`、`coverage_report()`、`coverage_gate()`（整体与各板块 ≥ 90%，板块 < 20 只不设闸），`build_snapshot` meta 返回 `coverage` / `coverage_ok` / `no_trade` / `missing`，`assemble_rows` 的 metrics 新增 `trade_status`（成交额 0 → `no_trade`）；`cli run` 覆盖率不达标拒绝写库并保留旧快照（`--allow-low-coverage` 可强制）；`paper.py` 新增 `corporate_action_factor()` 与 rebalance 的除权调整（两条路：调用方传入的复权因子 / `prev_trade_date` 昨收差额），调仓时同比例放大股数、下调均价并记事件与 `nav.xd_codes`。
+- **回归**：`TestCoverageGate` 三条、`test_assemble_open_prev_close_and_no_trade`、`test_ex_rights_keeps_equity_continuous`（10 送 10 净值不跳）、`test_ex_rights_via_adjust_factors`、`test_corporate_action_factor`。
+- **来源**：quant-model 与 Sequoia-X 独立做覆盖率闸门（`data_min_daily_coverage=0.9`，不达标不覆写旧快照，`stock_no_trade` 表）；除权标志来自 left-stock-screener（raw 锚定 + qfq 算收益 + `xd` 标记）。
+- **我们现状**：
+  - `snapshot.py` 没有任何覆盖率检查；
+  - `paper.py` 账本用原始 `close` 计市值 → **除权除息日净值会凭空跳低且不计股息**（真实会计缺陷）。
+- **做法**：
+  - `store.save_snapshot` 前统计当日行情覆盖率（分交易所/分板块），低于 90% 拒绝写库并提示保留旧快照；`volume == 0` 或停牌记入 `no_trade` 字段/表，不当缺失丢弃；
+  - `positions` 持仓记录除权事件或改用复权价对账，至少在 `nav` 表记 `xd_codes`，报告注明"未计股息/未做除权调整"的偏差口径。
+- **验收**：单测构造「6000 只里只有 3000 只」的快照断言被拒写；构造 10 送 10 除权场景断言净值不跳低（或报告有明确标注）。
+
+---
+
+## P1 —— 中等工作量，收益明显
+
+### P1-1 `paper eval` 子命令：完整的评测口径
+
+- [x] 已完成（2026-12-31）
+- **落地**：新增 `src/lt_screener/evaluation.py`（`pair_rounds` FIFO 配对、`max_drawdown` 滚动峰值、`settle_position` 模型结算、`horizon_returns`、`bootstrap_ci`、`walk_forward`、`evaluate`、`render_eval_report`）；CLI 新增 `paper eval`（`--no-fetch` / `--days` / `--min-rounds` / `--min-completed` / `--benchmark` / `--deadline`），产出 `out/paper/模拟账本评测_<日期>.md` 与 `模拟账本评测.md`；`config/paper.json` 新增 `eval` 段（止损 8% / 止盈 15% / 最长 20 日 / 门槛 30 / horizons 3,5,10,20,60 / bootstrap seed 42）。
+- **结算语义**：T+1 起可卖；开盘跳空破止损按开盘价；同根 K 线双触发**止损优先**；一字跌停封板（`open=high=low=close=精确跌停价`）无法卖出→顺延次日开盘；到期按收盘；到期收益恰为 0 → `timeout_flat` 单列；窗口内原始价与前复权价背离（发生除权）→ `skipped` 不猜；无更晚 K 线 → `unresolved` 不计。
+- **稳健性**：bootstrap CI 固定 seed、5 段 walk-forward（按退出日切段，样本 < 段数返回空）、cost drag（毛 − 净）。
+- **回归**：`tests/test_eval.py` 13 条（同 bar 双触发止损优先、跳空低开按开盘、一字跌停顺延次日开盘、timeout_flat、滚动峰值 MDD、CI 确定性、walk-forward、只计走完窗口、gate 拒绝不出数字、过 gate 出 CI/超额、除权背离 skipped、FIFO 配对含费净收益）。
+- **实跑（真实账本 2026-12-30）**：`paper eval` 拉 15 只 × 原始/前复权 + 中证全指（8.9 秒）→ rounds 0/30 ⛔ 拒绝、signals 已结算 0（unresolved 15 / skipped 0）⛔ 拒绝、5 个 horizon 全部走完 0 → 拒绝；净值 1 期、累计 −0.12%、MDD 0.00%（滚动峰值）。这是 gate 该有的行为：**没有样本就明确拒绝**，等每周调仓累积后再看。
+- **来源**：plugin `signal_tracker._evaluate_bars`（最完整的结算语义）+ Vibe-Research `validation.py` / `gate.py` / `cost_compare.py` + left-stock-screener `backtest.py` + myhhub `rate_1..rate_100` + daily_stock_analysis 三层表。
+- **我们现状**：`paper.py` **没有 MDD、没有胜率、没有回合统计**，只有总收益与相对基准超额。
+- **要做的事（一次做全）**：
+  - `gate`：样本数不足（如 < 30 个已结算回合）就拒绝输出数字，打印 `refusal`；
+  - 多 horizon 前向收益：3/5/10/20/60 日 + 相对中证全指（`sh000985`）/沪深300 超额；
+  - 最大回撤用 **cummax 滚动峰值**（不是全局 max）；
+  - 胜率按**回合**（开→平一买一卖算 1 个回合，分子分母同向）；`timeout_flat` 单列；
+  - 只计**走完窗口**的样本（剔除截尾），未了结的保持未结算；
+  - bootstrap CI（seed 固定 42）+ 5 段 walk-forward + 成本归零 drag（把佣金/印花/滑点归零后的收益差）；
+  - 结算语义：同一根 K 线同时触及止损止盈**按止损成交**；跳空破止损按开盘价；一字跌停顺延次日开盘；复权因子不可核实就 `skipped` 不猜。
+- **验收**：`paper eval` 在现有账本上能跑出带拒绝逻辑与 CI 的报告；补 3 条单测（同 bar 双触发、跳空低开、样本不足拒绝）。
+
+### P1-2 组合约束层：单票/单簇上限 + 风险汇总
+
+- [x] 已完成（2026-12-31）
+- **落地**：新增 `src/lt_screener/constraints.py`（纯标准库）：`daily_returns`、`pearson`（≥10 样本才算）、`cluster_by_correlation`（ρ ≥ 0.7 单链聚类，Union-Find 传递闭包，簇号稳定编号）、`weight_with_caps`（单票 + 单簇上限迭代水填充，总权重不变，不可行/不收敛 `ValueError`，只重塑权重不开平仓）、`risk_summary`（HHI / effective_n / top_weight / max_cluster_weight）；`paper.rebalance(..., returns_by_code=)` 买入时若该簇权重已触 `max_cluster_weight`（默认 25%）就顺延下一候选（记事件 `簇上限跳过`），簇号写入 `positions.cluster_id`（旧库自动 `ALTER TABLE`）；`render_report` 持仓表新增「簇号 / 簇内权重」两列，概览新增「风险摘要」行（HHI / 有效持仓 / 最大单只 / 最大单簇）；CLI `rebalance` 抓持仓 + 候选前 `enter_rank` 只的 60 日收益，`--no-cluster` 可跳过；`config/paper.json` 增 `max_cluster_weight` / `corr_threshold` / `corr_window`。
+- **回归**：`TestPortfolioConstraints` 4 条（单链聚类、同簇 15%+15%+10% → 压到簇内 ≤25% 且总权重不变、不可行 raise、风险摘要）；`TestClusterCapInRebalance`（同簇第二只被顺延、簇号落库、报告含簇号/簇内权重/HHI）。
+- **实跑**：真实持仓 15 只 + 候选前 20 只抓 60 日收益（20 只有效，4.1 秒）→ 19 个簇（1 对同簇：2 只均在持仓，簇 10 权重 13.3%），未出现过拟合式聚成一团。
+- **来源**：Vibe-Research `backtest/constraints.py`（`MaxWeight`/`MinWeight`/`GroupExposure` 迭代至全满足、不收敛 raise、只重塑权重不开平仓）+ `risk_xray.py`（HHI / effective_n / VaR / ES / 风险贡献）；watchlist-galaxy 独立提出同一需求（60 日收益 ρ ≥ 0.7 单链聚类、同簇 ≤ 25%、只作提示不作门槛）。
+- **我们现状**：`paper.py` 硬编码单票 10% + 现金 5%，无相关性簇。
+- **做法**：纯标准库实现 60 日收益相关矩阵 → 单链聚类（ρ ≥ 0.7）→ 同簇权重上限 25%，超限向簇外候选顺延；HHI / effective_n 顺手输出到报告。
+- **验收**：单测构造同簇 2 只各 15% 的请求断言被压到 25% 以内且总权重不变；报告新增「簇号 / 簇内权重」一栏。
+
+### P1-3 数据层：交易日历门禁 + 多源降级 + deadline 预算
+
+- [x] 已完成（2026-12-31）
+- **落地**：
+  - 新增 `src/lt_screener/trade_calendar.py`：`is_trade_day`（优先 `exchange_calendars` XSHG，越界/缺库走「周一至周五 + 固定假日表」兜底并标 `fallback`）、`prev_trade_day` / `next_trade_day`、`latest_closed_trade_day`（交易日 15:00 前 / 周末节假日回退到上一交易日）、`validate_trade_date`（非交易日、盘中当日、未来日期都拒绝）。`paper rebalance` 入口接门禁（`--date` 显式校验；缺省取 `latest_closed_trade_day`），不通过直接退出 2 且不打开账本、不联网。
+  - `tencent.py` 重写：`MIN_INTERVAL=0.2s` 全局限速（跨线程锁）、`ContextVar` 的 `deadline_budget(seconds)` / `remaining_budget()` / `DeadlineExceeded`、`ProviderAccessDenied`（HTTP 401/403/407 不重试直接换源）、新增 `fetch_bars(code, days, adjust='qfq'|'raw')`（腾讯 fqkline → 新浪日 K `_fetch_bars_sina_sym` 回退，带 `source` 字段）与 `fetch_index_bars`、`fetch_ma250_ratios_detailed`；`SOURCE_STATS` 计数；`fetch_kline` / `fetch_index_close` 改为基于 `fetch_bars` 的薄封装。
+  - `run` 用 `--deadline 600` / `--trend-deadline 240` 包住抓取与年线补齐；快照 metrics 增 `data_source=tencent_qt`、年线来源 `kline_source`；基本面 meta 带 `pit_status`；覆盖闸门沿用 P0-3。
+- **回归**：`TestTencentFallback` 4 条（腾讯失败回退新浪、403 跳过第二个腾讯入口、腾讯 qfq 解析、deadline 0 立即抛且 `fetch_bars` 返回空）；`TestTradeCalendar` 3 条（周末/节假日拒绝、15:00 收盘线、盘中当日拒绝）；`TestCliRebalance.test_weekend_rebalance_is_rejected`。
+- **实跑**：`validate_trade_date("2026-12-31")`（12:25 盘中）→「尚不可用：盘中未收盘（15:00 前）；当前最近已收盘交易日为 2026-12-30」；`"2026-12-26"` →「非交易日（周末，日历=xshg）」；`fetch_index_bars("sh000985", 20)` → 21 根、`tencent_qfq`、末日 4867.66。
+- **来源**：Sequoia-X（Asia/Shanghai 15:00 前取上一交易日、节假日不跑单、`ContextVar` 传递单源 240s/整体 600s 预算、`ProviderAccessDenied` 跳重试放行、`market_data_source` 标记表防复权口径混库）；Astock-Homecoming `server.py`（腾讯 qfq→腾讯不复权→新浪→东财 + 全局限速 0.2s + `QUOTE_STATUS`）；daily_stock_analysis `data_provider/base.py::DataFetcherManager` 六源降级链。
+- **我们现状**：`tencent._get` 只有固定 `retries=2`，无回退源、无 deadline、无时区门禁；`cmd_paper_rebalance` 直接取 `latest_date`，周六跑会用周五快照出调仓单。
+- **做法**：
+  - `paper rebalance` 入口加交易日门禁：`Asia/Shanghai` 15:00 前取上一交易日、周末/节假日直接退出（`exchange-calendars` 或自维护日历 + 兜底）；
+  - `tencent.py` 加新浪日 K 回退 + 全局 0.2s 限速 + 单源/整体 deadline；
+  - 写库时记 `market_data_source` 字段，防 qfq/不复权混在一张快照里。
+- **验收**：单测用周六日期调用 rebalance 断言拒绝；mock 腾讯 501 断言回退新浪成功。
+
+### P1-4 PIT 收紧：缺披露日就拒绝 + `pit_status` 标记
+
+- [x] 已完成（2026-12-31）
+- **落地**：`fundamentals.py` 新增 `pit_filter(notice_date, as_of_s) -> (采纳?, pit_status)` 与常量 `PIT_FILTERED` / `PIT_PARTIAL` / `PIT_MISSING` / `PIT_FUTURE`；`fetch_fundamentals` 循环改为走 `pit_filter`：**缺公告日直接剔除**（不再因为 `notice_s` 为空就放行），`最新公告日期 > as_of` 剔除；每条记录带 `pit_status=disclosure_date_filtered_no_revision_history`；meta 增 `skipped_missing_notice` 与整表 `pit_status`（全部有问题→`partial`）；整表都缺公告日 → `RuntimeError("业绩报表缺少公告日……拒绝使用重述后数据")`。
+- **回归**：`TestPitFilter` 3 条（分支枚举、缺公告日/未来披露被剔除且 meta 标 `partial`、整表缺公告日拒绝出数）。
+- **实跑**（2026-12-31 真实拉取）：5900 条、`skipped_future_notice=0`、`skipped_missing_notice=0`、整表 `pit_status=disclosure_date_filtered_no_revision_history`，样本记录 `notice_date=2026-12-31`。说明东财当前这期报表公告日完整，但代码已能在缺失时拒绝而非回退报告期。
+- **来源**：plugin `tools/_stock_financials.py`（约 555-612 行，`--as-of` 有 `disclosure_date` 才过滤并标 `pit_status=disclosure_date_filtered_no_revision_history` + warning；没有就 `restated_only_unavailable`、`periods=[]` 拒绝出数）；quant-model `quantlab/backtest.py` `train_ids = [q for q in range(p) if anchor_idx[q] + 20 <= t]`。
+- **我们现状**：已有按 `announce_date` 过滤（PIT 基础是对的），但缺「披露日缺失时必须拒绝」的分支与 `pit_status` 字段。
+- **做法**：`fundamentals.py` 过滤时若无 `announce_date` 不得回退到 `report_date`，改为剔除该指标并标 `pit_status=missing_disclosure_date`，结果里带 `pit_status` 字段；覆盖度不足时按权重降级（已有 `missing_metrics`）。
+- **验收**：单测构造一条无 `announce_date` 的记录断言被剔除而非使用；结果 JSON 出现 `pit_status`。
+
+---
+
+## P2 —— 研究性/锦上添花，等 P0/P1 稳定后做
+
+> 2026-12-31 全部落地：新增 `research.py` / `audit.py` / `notify.py` 三个模块，`announcements.py` / `paper.py` / `tencent.py` / `report.py` / `cli.py` 改造，新增 CI 与外部 cron 触发脚本。全量单测 **139 条**（P1 末 87 → +52）。
+
+### P2-1 调仓相位敏感性
+
+- [x] 已完成（2026-12-31）
+- **落地**：`research.py::phase_sensitivity(dates, period, score_fn, min_periods=4)`：把时间轴起点平移 `0..period−1` 天，各相位独立走「每 period 天调仓、持有 holding 天」的规则，输出每个相位的周期数/前向超额均值/正收益期数、`best_phase/worst_phase/spread/positive_phases`；`evaluate_all` 里以「top_n 加权分的前向超额」作 `score_fn`。
+- **回归**：`test_phase_dependence_is_detected`（人为构造相位差异 → spread=0.04）、`test_gate_refuses_short_history`（周期 < 4*period 拒绝）、`period=0` 抛 `ValueError`；`test_ic_rows_refuse_but_phase_can_pass_on_enough_dates`（IC 拒但相位可过）。
+- **来源**：quant-model 实测 4 相位年化超额 −5.50%→+7.25%（仅 2/4 为正）。
+- **实跑**：真实库仅 1 个快照日 → ⛔ 拒绝出数「交易日 1 个，不足 5 相位 × 4 周期 = 20 个」。
+
+### P2-2 四维得分有效性检验（rank IC + Bonferroni）
+
+- [x] 已完成（2026-12-31）
+- **落地**：`research.py`：`average_ranks`（并列取平均秩）、`spearman`、`rank_ic(scores, forward)`、`ic_summary(series, n_trials, alpha)`：mean IC / sd / IR / t（正态尾 `erfc` 近似）/ p / `alpha_bonferroni = alpha / m`（m = (维度数+1) × horizon 数，综合分也计入）/ `significant`；**零方差判定 `sd ≤ 1e-12·max(1,|mean|)` → p=1**（避免浮点残差把常数序列算成极显著）。面板含综合分与四个维度 × 20/60 日两个 horizon。`render_research_report` 每节样本不足打印「⛔ 拒绝出数：…」。
+- **回归**：15 条 `test_research.py` 中相关 6 条：并列秩/Spearman/对齐缺值、gate 拒绝、Bonferroni 收紧（m=1 显著而 m>1 不显著）、零方差 p=1。
+- **来源**：nextday-stock-pool 的 PIT 面板 + 多重检验；Vibe-Research `validation.py/gate.py`。
+- **实跑**：1 个快照日 → ⛔「截面天数 0 < 门槛 10，还需 9 个交易日」。
+
+### P2-3 随机参数基线（30 组随机四维权重）
+
+- [x] 已完成（2026-12-31）
+- **落地**：`research.py::random_weight_baseline(dims_by_date, fwd_by_date, current_weights, top_n=30, n_samples=30, seed=42)`：权重用 `Dirichlet(1,…,1)`（Exp(1) 归一化，纯 `random`）采样 N 组，逐期按加权分取 top_n 算前向超额均值，输出 `current / baseline_mean / median / p90 / p_value = (count(≥cur)+1)/(n+1)`，固定 seed 确定性。
+- **回归**：`test_current_weights_beat_random_when_signal_is_real`（收益由当前权重综合分驱动 → p<0.2）、`test_gate_refusal_and_determinism`（天数不足拒绝；同 seed 结果一致）。
+- **来源**：nextday-stock-pool 30/30 随机参数为正、中位 +2640% 的教训——不检验就不知道。
+- **实跑**：同 P2-2，拒绝出数。
+
+### P2-4 Kendall W 跨期排名一致性
+
+- [x] 已完成（2026-12-31）
+- **落地**：`research.py::kendall_w(rankings, min_years=3, min_objects=5)`：带并列修正 `Σ(c³−c)`；未排到对象用中间平均名次 `(n+1)/2`；`chi² = m(n−1)W`，df=n−1，p 用 Wilson–Hilferty 近似。`evaluate_all` 取每年最后一个快照的排名序列作年度排名。
+- **回归**：`test_perfect_agreement`（W=1，p≈0.017<0.05）、`test_disagreement_lower_and_gate`（一致度低 + 拒绝）、`test_missing_object_gets_middle_rank`（缺一期对象用中间名次，W=0.769）。
+- **来源**：nextday-stock-pool「连年排名是否稳定」。
+- **实跑**：只有 1 期排名 → ⛔「Kendall W 至少需要 3 期」。
+
+### P2-5 公告风险分衰减 + alerts JSON + rebalance 自动清仓
+
+- [x] 已完成（2026-12-31）
+- **落地**：`announcements.py` 新增 `CATEGORY_SEVERITY`（退市/ST 1.0、监管问询 0.8、业绩变脸 0.7、减值计提 0.5、质押/冻结 0.45、诉讼/担保 0.4、减持/解禁 0.35、再融资/摊薄 0.25）、`risk_scores(hits, as_of, tau_days=14)`：每条贡献 `severity × exp(−age/τ)`，同代码累加后 `1 − exp(−Σ)` 饱和到 (0,1)，返回 `{code:{score,n_hits,top_category,top_severity,last_date,items}}` 分数降序；`high_risk_codes(scored, threshold=0.5)`；`build_alerts_payload` 输出 JSON（schema=1，含 `codes/meta/scores/high_risk_codes/hits`）；`load_alerts_json(path, max_age_days=7, as_of)`：缺文件/坏 JSON/schema≠1/距 as_of > 7 天 → None；`render_markdown` 加「该代码风险分」列与逐代码表。`cli alerts` 写 MD + `alerts_<stamp>.json` + `alerts_latest.json`；`paper rebalance` 默认读 `out/alerts/alerts_latest.json`，把 `high_risk_codes` 并入 `risk` 自动清仓（`--no-alerts` 关闭、`--alerts-json` 换路径），JSON 过期或缺失时打印提示且**不自动清仓**。`config/paper.json` 增 `alerts_threshold/alerts_tau_days/alerts_max_age_days`。
+- **回归**：`test_alerts.py` 8 条（当天分 = 1−e^(−sev)、14 天衰减、多命中饱和、τ≤0 raise、payload+md、JSON 时效/缺文件/坏 JSON/schema、自动清仓 reason=风险公告、过期 JSON 被忽略）。
+- **实跑**（2026-12-30 真实观察池 30 只，17.8s）：抓 46 条公告，命中 1 条 `002322 理工能科`「监管问询」警示函（12-26），贡献 0.6012 → 风险分 **0.4518 < 0.5**，`high_risk_codes: []`，未触发清仓；JSON 落盘含完整 `scores/hits`。
+- **口径**：当天命中「退市/ST」风险分 0.632 会触发；当天「减持/解禁」0.295 不触发（需多日叠加或更高严重度）。
+
+### P2-6 T+1 按 lots 批次可卖
+
+- [x] 已完成（2026-12-31）
+- **落地**：`paper.py` SCHEMA 新增 `lots` 表（`id/code/buy_date/qty/remaining/cost_price/trade_id/synthetic`）；`ensure_lots(conn)`（打开账本/调仓开始时调用：无批次持仓自动补 `synthetic=1, buy_date=opened_date` 的批次，兼容 P1 以前旧库）；`sellable_qty(conn, code, as_of) = Σ remaining WHERE buy_date < as_of`；`_deduct_lots` FIFO 扣减并删空批次；`_scale_lots` 除权按 k 缩放、尾差补最大批次（合计恒等于新 qty）；`rebalance` 卖出改为 `qty = min(held, sellable)`，不足则**部分卖出**并在事件记「部分卖出（T+1）」，可卖为 0 则事件「卖出未成交」+「T+1 当日买入批次不可卖」；买入后写 `lots` 行（`trade_id=lastrowid, synthetic=0`）。
+- **回归**：`test_paper.py::TestLotsAndTPlusOne` 5 条（买入生成 lot + 当日可卖 0/次日全可卖、当日批次不可卖、部分卖出只扣旧批次、除权缩放合计一致、旧库补合成批次）。
+- **来源**：A-share-LI「T+1 按 lot 记账」。
+- **实跑**：旧账本（2026-12-30 首期 15 持仓，P2 之前生成）→ `audit` 自动按合成批次对账通过（见 P2-9）。
+
+### P2-7 Actions 周跑 + 推送
+
+- [x] 已完成（2026-12-31）
+- **落地**：
+  - `.github/workflows/weekly.yml`：`workflow_dispatch`（`trade_date` / `preview` / `notify` 三输入）+ `schedule` 兜底 `40 10 * * 5`（UTC，北京周五 18:40）；`PYTHONPATH=src`、`actions/cache` 保存/恢复 `data/*.db`（key `lt-db-${{ github.run_id }}`，restore-keys `lt-db-`）——因为 `data/*.db` 在 .gitignore 中；`Resolve trade date` 写 `$GITHUB_ENV`；`preview=true` 时 `run --dry-run` + `check_state.py --preview`；正式跑：`run` → `paper init`（若无库）→ `alerts` → `paper rebalance` → `paper eval` → `audit` → `check_state.py`（断言快照库该日行数 ≥ 1000）；`notify=true` 且 secret 存在时 `notify --file out/$DATE/观察池周报.md`；`Save databases`；`Commit reports`：`git add -f out/` + `git diff --cached --quiet` 幂等，`[skip ci]`；`permissions: contents: write`、`concurrency` 串行。
+  - `.github/scripts/check_state.py`：纯标准库断言脚本（`--db --out --date --preview --min-rows`），不达标打印 `[check][FAIL]` 并退出 1。
+  - `ops/cron_dispatch.mjs` + `ops/wrangler.toml`：Cloudflare Worker `scheduled` 调 GitHub `workflow_dispatch`（Bearer token、repo 用环境变量），`fetch` 支持 `?preview=1&notify=1&trade_date=` 手动触发。
+  - `notify.py`：`detect_kind`（feishu/wecom/dingtalk/generic）、`build_payload`、`truncate(3800)`、`push(webhook, dry_run)`（读 `LT_NOTIFY_WEBHOOK`，解析业务码 errcode/code/StatusCode，非 0 视为失败）、`summarize_run`；`run --notify` 推摘要。
+- **回归**：`test_notify.py` 10 条（本地 `ThreadingHTTPServer` 起假 webhook：四种 payload、业务码失败、dry_run 不发请求、无 env 为 skipped、`summarize_run`、CLI dry-run/skip、`build_parser` 新子命令与参数接线）。
+- **验证**：`yaml.safe_load('.github/workflows/weekly.yml')` 可解析：triggers `['workflow_dispatch','schedule']`、1 job、10 steps、if 条件 `env.PREVIEW != 'true'` 与 `env.PREVIEW != 'true' && env.NOTIFY == 'true'`；`node --check ops/cron_dispatch.mjs` 通过；`python .github/scripts/check_state.py --date 2026-12-30` → 样本 5585 / 入选 30 / 快照 5585 行 → `[check] OK`（rc 0），`--preview` → OK，`--date 2026-12-31` → `[check][FAIL] 缺报告` rc 1。
+- **实跑**：`notify --dry-run --text …` → `[notify][dry-run] 类型 generic，将发送 10 字符（未发请求）`；无 env 时 `[notify] 跳过：未配置 LT_NOTIFY_WEBHOOK`。
+- **来源**：quant-model 实测原生 schedule 延迟 7.5–10.5 小时 → 必须外部队列；fork 的 preview 布尔输入；left-stock-screener 的 `git diff --cached --quiet` 幂等提交。
+
+### P2-8 `tencent` 补 60 日涨跌幅 + 报告加簇号栏
+
+- [x] 已完成（2026-12-31）
+- **落地**：`tencent.py::fetch_kline_detail(code, days=320)` 在原来算 MA250 的同一次 320 根前复权 K 线请求里顺带算 `pct_60d = closes[-1]/closes[-61] − 1` 并返回 `closes[-61:]`（不新增请求）；`fetch_kline_details` 批量版；`fetch_ma250_ratios_detailed` 改为基于它。`cli cmd_run` 写 `pct_60d`（%）与 `close_to_ma250`、`kline_source`，并用返回的近 61 根 close 给观察池做 `constraints.cluster_by_correlation` → 写 `cluster_id` 并打印 `[cluster]` 同簇提示。`report.py`：`DISPLAY_COLS` 64 加 `(pct_60d, "60日涨幅%", pct)`；Markdown 与 HTML 在存在 `cluster_id` 时才加「簇」列，并输出同簇提示（「同簇（近 60 日收益 ρ ≥ 0.7 单链聚类，同簇合计权重上限 25%）：…」）。
+- **量比**：`fetch_quotes` 早已解析腾讯 `qt` 行情中的 `vol_ratio` 进 `metrics`，本次确认无需改动。
+- **回归**：`test_sources.py::TestKlineDetail` 3 条（pct_60d/closes/source/ma_ratio、短历史 None、空 bars）；`test_store_report.py::test_60d_pct_and_cluster_columns`（60日涨幅% 常驻；无 cluster_id 不出簇列；有则出 Markdown/HTML 簇列与同簇提示）。
+
+### P2-9 前视检查 / 逐日对账自检脚本
+
+- [x] 已完成（2026-12-31）
+- **落地**：`audit.py`（纯标准库）：`audit_ledger(conn, cfg, today)` 检查 nav 日期与口径（`open` 口径须 `signal_date < date`、`same_close` 须相等、未来日期报 error）、交易字段（6 位代码、整手、金额=价×量、费用按配置重算）、`_replay_lots` 逐笔回放持仓（卖空、T+1 违规、未来交易）、按日重放现金 ±0.02 / equity=cash+mv / nav=equity/initial / positions_count、positions 与 lots 合计对账、交易日期都有 nav；`audit_snapshots(sconn)` 检查 `notice_date ≤ snap_date`（PIT 违规 error）、`close ≤ 0`、`trade_status` 非法、缺 `notice_date`（warn）。`cli audit` 有 error 退出 1，输出 `out/audit/对账审计_<today>.md`。
+- **回归**：`test_audit.py` 10 条（干净通过、篡改现金/费用/口径/lots、同日买卖 T+1 与卖空、未来日期、PIT 未来公告/缺公告日、干净快照无问题、CLI 退出码 0→1）。
+- **实跑**（真实 `data/paper.db` + `data/screener.db`，2026-12-30）：**error 0 · warn 1** —— `2026-12-30 有 5585/5585 条记录缺 notice_date（旧版本快照，PIT 无法逐条核实）`。账本逐日现金/净值/费用/lots 回放全部对平；warn 是 P2 之前抓的快照没存 `notice_date` 的既成事实，下次 `run` 落库后消失。
+
+---
+
+## 明确不借 / 红线（写下来防止明天又想起来）
+
+| 仓库 | 不借的理由 |
+|---|---|
+| left-stock-screener、nextday-stock-pool | **无 LICENSE，代码不可抄**，只能重写方法；left 的 126MB docs 进 git、nextday 625MB 数据进 git |
+| Sequoia-X | 涨跌停硬编码 10%（主板 +9.6%/创业板 +9.8%/北交所 +28% 全误判，ST +5% 漏判）；整套策略层无回测无 PIT；无 CI |
+| xiaoyi-astock | 3 笔样本在线调参 |
+| a-stock-daily-report | 手工分段评分方案 A~K；模板化"预测/目标价/止损位"；持仓成本硬编码；451 条历史 Top5 实证 60d 超额 −7.26% |
+| Astock-Homecoming | 游戏数值系统、75MB 立绘进 git |
+| daily_stock_analysis | LLM 决策仪表盘 + 11 个缠论波浪策略；`ADMIN_AUTH_ENABLED=false` 默认无鉴权 |
+| stock-analysis-plugin | 27 skills + 多宿主 TS 架构规模过重；Windows 下 `_cache.file_lock` 真 bug（4/4 进程重复 fetch） |
+| myhhub/stock | 券商账号密码明文入库 + Web 无登录 `debug=True` 监听 `0.0.0.0` + MySQL root/root 默认（安全反面教材）；CI YAML 被机器翻译成非法 |
+| watchlist-galaxy | 无任何源码（只有 `ver.json`），只借了思路（相关性簇） |
+
+---
+
+## 16 个参考仓库索引（结论一句话）
+
+| # | 仓库 | 结论 | 证据路径 |
+|---|---|---|---|
+| 1 | hurongson/stock-analyzer | 只抄方法论，不改代码 | `_refs/stock-analyzer` |
+| 2 | liyinghui0002/xiaoyi-astock | `as_of` 回放对抗测试可借；反对小样本调参 | `_refs` |
+| 3 | GaussYuan191/turbo-stock-panel | PIT 因子 T+1 生效可借 | `_refs` |
+| 4 | ABCdi0721/ziyong-ai-stock-analysis | 无特别可借 | `_refs` |
+| 5 | L1997x/A-share-LI | T+1 按 lot 记账 + 前向 horizon 归因可借；反对 436MB 数据进 git | `_refs` |
+| 6 | watchlist-galaxy-ver | 无源码；相关性簇风控思路可借 | `_refs` |
+| 7 | taihe228/a-stock-daily-report | 451 条 Top5 实证全负；查分档不单调 | `_refs` |
+| 8 | long-delight/quant-model | 相位敏感性/覆盖率闸门/Actions 延迟实测可借 | `_refs/quant-model-main` |
+| 9 | PenroseYC/Astock-Homecoming | 降级链可借；5 处回测缺陷反例 | `_refs/Astock-Homecoming` |
+| 10 | simonlin1212/Vibe-Research | 口径最完整：gate/Decimal 涨跌停/约束层/CI 统计全套 | `_refs/Vibe-Research` |
+| 11 | sngyai/Sequoia-X | 覆盖率闸门/ContextVar/时区门禁可借；策略层不可信 | `_refs/Sequoia-X` |
+| 12 | myhhub/stock | 只借 `rate_1..rate_100` 挂信号行；安全反面教材 | `_refs/myhhub-stock` |
+| 13 | yuping322/daily_stock_analysis | 三层表/中文数字解析/六源降级/交易日历可借 | `_refs/daily_stock_analysis` |
+| 14 | 13415837267/nextday-stock-pool | 复盘发现台账 bug；PIT 面板 + 随机基线 + Kendall W 可借；无 LICENSE | `_refs/nextday-stock-pool` |
+| 15 | Rrrrr2026/a-share-left-stock-screener | 完整窗口计胜率 + 先验收缩 + 原始价锚定可借；无 LICENSE | `_refs/a-share-left-stock-screener` |
+| 16 | Weaxs/stock-analysis-plugin | 台账结算语义 + `as_of` 双分支 + Decimal 涨跌停可借；Windows 锁有 bug | `_refs/stock-analysis-plugin` |

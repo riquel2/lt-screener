@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lt-screener"
+version = "0.1.0"
+description = "中长期选股台：硬性排雷 → 行业内中性打分 → 趋势闸门 → 观察池"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+lt-screener = "lt_screener.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"

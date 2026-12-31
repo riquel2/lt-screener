@@ -1,0 +1,130 @@
+{
+  "meta": {
+    "name": "中长期选股台",
+    "version": 3,
+    "data_note": "行情/估值=腾讯实时快照；财务=东财业绩报表(最新报告期,按公告日Point-in-Time过滤)；趋势=腾讯前复权日线MA250"
+  },
+  "exclude": [
+    {
+      "id": "st",
+      "reason": "ST/退市风险",
+      "type": "name_contains",
+      "values": ["ST", "退市"]
+    },
+    {
+      "id": "listed",
+      "reason": "上市不足2年",
+      "type": "min_listed_years",
+      "value": 2
+    },
+    {
+      "id": "loss",
+      "reason": "TTM亏损(PE_TTM≤0)",
+      "type": "metric",
+      "field": "pe_ttm",
+      "op": "<=",
+      "value": 0
+    },
+    {
+      "id": "neg_roe",
+      "reason": "ROE为负",
+      "type": "metric",
+      "field": "roe",
+      "op": "<",
+      "value": 0
+    },
+    {
+      "id": "debt",
+      "reason": "资产负债率过高(>80%)",
+      "type": "metric",
+      "field": "debt_ratio",
+      "op": ">",
+      "value": 80,
+      "exempt_industries": ["银行", "非银金融", "保险", "证券", "多元金融", "金融服务", "信托"]
+    },
+    {
+      "id": "liquidity",
+      "reason": "流动性不足(当日成交额<5000万)",
+      "type": "metric",
+      "field": "amount",
+      "op": "<",
+      "value": 50000000
+    },
+    {
+      "id": "size",
+      "reason": "市值过小(<30亿)",
+      "type": "metric",
+      "field": "market_cap",
+      "op": "<",
+      "value": 3000000000
+    },
+    {
+      "id": "cash_divergence",
+      "reason": "现金流背离(经营现金流/净利润<0.5)",
+      "type": "metric",
+      "field": "ocf_to_netprofit",
+      "op": "<",
+      "value": 0.5
+    },
+    {
+      "id": "overvalued",
+      "reason": "估值极端(PE_TTM>150)",
+      "type": "metric",
+      "field": "pe_ttm",
+      "op": ">",
+      "value": 150
+    }
+  ],
+  "scoring": {
+    "industry_neutral": true,
+    "min_group_size": 8,
+    "min_coverage": 0.7,
+    "wildcard_missing": "neutral",
+    "dimensions": {
+      "quality": {
+        "label": "质量/护城河",
+        "weight": 30,
+        "metrics": [
+          {"field": "roe", "direction": "high", "weight": 3},
+          {"field": "gross_margin", "direction": "high", "weight": 2},
+          {"field": "net_margin", "direction": "high", "weight": 1},
+          {"field": "ocf_to_netprofit", "direction": "high", "weight": 2},
+          {"field": "debt_ratio", "direction": "low", "weight": 1.5}
+        ]
+      },
+      "growth": {
+        "label": "成长性",
+        "weight": 25,
+        "metrics": [
+          {"field": "revenue_yoy", "direction": "high", "weight": 2},
+          {"field": "profit_yoy", "direction": "high", "weight": 2}
+        ]
+      },
+      "valuation": {
+        "label": "估值水位",
+        "weight": 30,
+        "metrics": [
+          {"field": "pe_ttm", "direction": "low", "weight": 3},
+          {"field": "pb", "direction": "low", "weight": 2}
+        ]
+      },
+      "shareholder": {
+        "label": "股东回报",
+        "weight": 15,
+        "metrics": [
+          {"field": "dividend_yield", "direction": "high", "weight": 3}
+        ]
+      }
+    }
+  },
+  "trend": {
+    "mode": "hard",
+    "field": "close_to_ma250",
+    "min_ratio": 0.97
+  },
+  "output": {
+    "top_n": 30,
+    "min_score": 0,
+    "trend_top_k": 300
+  }
+}

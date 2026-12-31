@@ -1,0 +1,136 @@
+name: weekly-screener
+
+# 触发方式：
+# 1) 外部准点触发（推荐）：Cloudflare Worker cron（见 ops/cron_dispatch.mjs）或本机 cron
+#    调 GitHub API workflow_dispatch —— GitHub 原生 schedule 实测延迟 7.5~10.5 小时
+#    （quant-model 观测：18:30 / 20:20 的 cron 常常漂到次日凌晨），周五盘后跑会变成周六才跑；
+# 2) 手动：Actions 页面 Run workflow，可勾 preview 做预演（不落库、不调仓、不推送）。
+on:
+  workflow_dispatch:
+    inputs:
+      trade_date:
+        description: "基准日 YYYY-MM-DD（留空 = 最近已收盘交易日，Asia/Shanghai）"
+        required: false
+        default: ""
+      preview:
+        description: "预演：run --dry-run + 不调仓 + 不推送"
+        type: boolean
+        default: false
+      notify:
+        description: "推送周报摘要到 webhook"
+        type: boolean
+        default: true
+  schedule:
+    # 兜底（原生 schedule 可能延迟数小时，仅作双保险；准点依赖外部 workflow_dispatch）
+    - cron: "40 10 * * 1-5" # 周一至周五 18:40 北京时间（每个交易日收盘后）
+
+permissions:
+  contents: write
+
+concurrency:
+  group: weekly-screener
+  cancel-in-progress: false
+
+jobs:
+  weekly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONPATH: src
+      LT_NOTIFY_WEBHOOK: ${{ secrets.LT_NOTIFY_WEBHOOK }}
+      TRADE_DATE: ${{ github.event.inputs.trade_date }}
+      PREVIEW: ${{ github.event.inputs.preview || 'false' }}
+      NOTIFY: ${{ github.event.inputs.notify || 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install akshare pandas exchange-calendars
+
+      - name: Restore databases
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/screener.db
+            data/paper.db
+          key: lt-db-${{ github.run_id }}
+          restore-keys: |
+            lt-db-
+
+      - name: Resolve trade date
+        run: |
+          if [ -n "$TRADE_DATE" ]; then
+            DATE="$TRADE_DATE"
+          else
+            DATE="$(python -c 'from lt_screener import trade_calendar; print(trade_calendar.latest_closed_trade_day().isoformat())')"
+          fi
+          echo "DATE=$DATE" >> "$GITHUB_ENV"
+          echo "resolved trade date: $DATE (preview=$PREVIEW, notify=$NOTIFY)"
+
+      - name: Fetch snapshot + score (+ report)
+        run: |
+          ARGS="--date $DATE --deadline 900 --trend-deadline 360 --workers 6"
+          if [ "$PREVIEW" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          python -m lt_screener run $ARGS
+          if [ "$PREVIEW" = "true" ]; then
+            python .github/scripts/check_state.py --db data/screener.db --out out --date "$DATE" --preview
+          else
+            python .github/scripts/check_state.py --db data/screener.db --out out --date "$DATE"
+          fi
+
+      - name: Paper ledger + alerts + eval + audit
+        if: env.PREVIEW != 'true'
+        run: |
+          if [ ! -f data/paper.db ]; then
+            python -m lt_screener paper init --date "$DATE"
+          fi
+          python -m lt_screener alerts --date "$DATE" --days 7 || true
+          python -m lt_screener paper rebalance --date "$DATE"
+          python -m lt_screener paper eval --days 180 --deadline 600 || true
+          python -m lt_screener audit --today "$DATE"
+
+      - name: Build offline dashboard (ui)
+        if: env.PREVIEW != 'true'
+        run: python -m lt_screener ui --out out
+
+      - name: Notify
+        if: env.PREVIEW != 'true' && env.NOTIFY == 'true'
+        run: |
+          if [ -n "$LT_NOTIFY_WEBHOOK" ]; then
+            python -m lt_screener notify --file "out/$DATE/观察池周报.md"
+          else
+            echo "LT_NOTIFY_WEBHOOK secret 未配置，跳过推送"
+          fi
+
+      - name: Save databases
+        if: env.PREVIEW != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/screener.db
+            data/paper.db
+          key: lt-db-${{ github.run_id }}
+
+      - name: Commit reports (idempotent)
+        if: env.PREVIEW != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f out/
+          if git diff --cached --quiet; then
+            echo "报告无变化，跳过提交（幂等）"
+          else
+            git commit -m "chore: weekly reports ${DATE} [skip ci]"
+            git push
+          fi

@@ -1,0 +1,45 @@
+{
+  "_comment": "模拟账本参数：只用于验证规则稳定性，不构成投资建议。所有成本参数按单边/双边口径写清，改这里即可做敏感性测试。",
+  "initial_capital": 1000000,
+  "max_positions": 15,
+  "max_weight": 0.1,
+  "cash_buffer": 0.05,
+  "enter_rank": 20,
+  "exit_rank": 50,
+  "lot_size": 100,
+  "commission_rate": 0.00025,
+  "commission_min": 5.0,
+  "stamp_tax_rate": 0.0005,
+  "transfer_fee_rate": 1e-05,
+  "slippage": 0.001,
+  "benchmarks": {
+    "沪深300": "sh000300",
+    "中证全指": "sh000985"
+  },
+  "max_cluster_weight": 0.25,
+  "corr_threshold": 0.7,
+  "corr_window": 60,
+  "eval": {
+    "_comment": "paper eval 参数：门槛以下拒绝出数；模型结算为 T+1 起可卖，同 bar 双触发按止损；bootstrap seed 固定",
+    "stop_pct": 0.08,
+    "target_pct": 0.15,
+    "max_days": 20,
+    "min_rounds": 30,
+    "min_completed": 30,
+    "horizons": [
+      3,
+      5,
+      10,
+      20,
+      60
+    ],
+    "bootstrap_n": 2000,
+    "bootstrap_seed": 42,
+    "alpha": 0.05,
+    "walk_forward_segments": 5,
+    "flat_eps": 0.0
+  },
+  "alerts_threshold": 0.5,
+  "alerts_tau_days": 14.0,
+  "alerts_max_age_days": 7
+}

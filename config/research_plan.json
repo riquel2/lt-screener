@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "anchor": "2026-12-30",
+  "grid": 5,
+  "seed": 42,
+  "horizons": {
+    "20": {
+      "step": 4,
+      "offset": 1
+    },
+    "60": {
+      "step": 12,
+      "offset": 1
+    }
+  }
+}
