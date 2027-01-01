@@ -791,6 +791,44 @@ def _build_trade_index(dates: Sequence[str], extra_days: Sequence[Any] | None = 
     return {d.isoformat(): i for i, d in enumerate(sorted(days))}
 
 
+def _load_panel_mod() -> Any:
+    """懒加载 panel 模块（读湖需要 polars，主链路不带该依赖）。"""
+    try:
+        from . import panel
+    except ImportError as exc:
+        raise SystemExit(
+            "[research] --panel 需要 polars（pip install polars）；"
+            "lt-screener 主链路保持纯 stdlib，读湖依赖仅研究路径需要。"
+        ) from exc
+    return panel
+
+
+def cmd_panel_build(args: argparse.Namespace) -> int:
+    """CNEquity 湖 → 历史面板库（research --panel 的数据源）。
+
+    读湖需要 polars（cnequity 环境）；主链路不 import 此分支的依赖。
+    """
+    try:
+        from . import panel
+    except ImportError as exc:
+        print("[panel] 需要 polars（pip install polars）；lt-screener 主链路保持纯 stdlib，读湖依赖仅研究路径需要。", file=sys.stderr)
+        return 2
+    try:
+        summary = panel.build(args.lake_root, args.out, bench_symbol=args.bench)
+    except panel.PanelError as exc:
+        print(f"[panel] {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"[panel] 完成：{summary['snapshots']} 个快照日 · {summary['rows']} 行 · "
+        f"{summary['codes']} 只（覆盖 {summary['coverage'][0]}..{summary['coverage'][1]}）"
+        f" · {summary['elapsed_s']}s"
+    )
+    for g in summary["gaps"]:
+        print(f"[panel] ⚠ gap: {g}", file=sys.stderr)
+    print(f"[panel] 面板: {summary['out_db']}")
+    return 0
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     """八项研究检验：rank IC（+Bonferroni）、随机参数基线、尾部超额、DSR/PBO、子区间稳健性、训练/持有切分、Kendall W、调仓相位敏感性。
 
@@ -801,6 +839,21 @@ def cmd_research(args: argparse.Namespace) -> int:
 
     from . import research, sampling, tencent
 
+    if getattr(args, "panel", None):
+        # 历史面板模式（C1）：面板库 snapshot 表与快照库同构 → store 读写函数直接复用；
+        # 前向超额从面板 bar/bench 读，不联网。面板快照日是月度截面，抽样计划（每周
+        # 网格）与它不匹配 → 显式拒绝，防混用两种样本口径。
+        if args.sample_plan:
+            print("[research] --panel 与 --sample-plan 不兼容（面板是月度截面，抽样计划是周网格）", file=sys.stderr)
+            return 2
+        panel_path = Path(args.panel)
+        if not panel_path.exists():
+            print(f"[research] 历史面板不存在：{panel_path}（先跑 python -m lt_screener.panel build）", file=sys.stderr)
+            return 2
+        panel = _load_panel_mod()
+    else:
+        panel = None
+
     rules = load_rules(args.rules)
     labels = rules_mod.labels(rules)
     weights = rules_mod.weights(rules)
@@ -810,7 +863,8 @@ def cmd_research(args: argparse.Namespace) -> int:
     need_h = sorted(set(horizons) | {holding})
     min_days = int(args.min_days)
 
-    conn = connect(args.db)
+    db_path = args.panel if panel else args.db
+    conn = connect(db_path)
     all_dates = list_dates(conn)
     dates = all_dates
     dates_by_horizon: dict[int, list[str]] | None = None
@@ -884,13 +938,26 @@ def cmd_research(args: argparse.Namespace) -> int:
             str(c["code"]): {k: v for k, v in (c.get("dimensions") or {}).items() if v is not None}
             for c in cands
         }
-    conn.close()
+    if panel is None:
+        conn.close()  # 面板模式延迟关闭：前向超额还要从 bar/bench 表读
 
     dates_sorted = sorted(scores_by_date)
     trade_index = _build_trade_index(dates_sorted, cal_days) if dates_sorted else {}
 
     fwd_by_horizon: dict[int, dict[str, dict[str, float]]] = {}
-    if not args.no_fetch and len(dates_sorted) >= min_days:
+    if panel is not None and len(dates_sorted) >= min_days:
+        # 面板模式：前向超额全部离线。bar 表是全市场价格序列（含退市股），
+        # 不受 max-codes 限制口径——按候选代码取，窗内未走完的样本由
+        # forward_excess 自行剔除（与在线口径一致）。
+        codes: list[str] = sorted({c for d in dates_sorted for c in scores_by_date[d]})
+        print(f"[research] 历史面板（{panel_path.name}）→ 离线读 {len(codes)} 只候选的价格序列算前向超额…")
+        bars_by_code: dict[str, list[dict[str, Any]]] = panel.load_bars(conn, codes)
+        bench_bars: list[dict[str, Any]] = panel.load_bench(conn)
+        if not bench_bars:
+            print("[research] ⚠ 面板无基准指数数据 → 前向超额为空（构建面板时 index_bars 缺失？）", file=sys.stderr)
+        for h in need_h:
+            fwd_by_horizon[h] = research.forward_excess(scores_by_date, bars_by_code, bench_bars, h)
+    elif not args.no_fetch and len(dates_sorted) >= min_days:
         freq: Counter[str] = Counter()
         for d in dates_sorted:
             for c in scores_by_date[d]:
@@ -912,6 +979,8 @@ def cmd_research(args: argparse.Namespace) -> int:
         # 不用信号日 d 的收盘价当入场价 —— 快照是收盘后才生成的，那是 same_close 前视）
         for h in need_h:
             fwd_by_horizon[h] = research.forward_excess(scores_by_date, bars_by_code, bench_bars, h)
+    if panel is not None:
+        conn.close()  # 面板库：数据取完后统一关闭（含样本不足提前出 gate 的分支）
 
     payload = research.evaluate_all(
         scores_by_date,
@@ -1341,7 +1410,16 @@ def build_parser() -> argparse.ArgumentParser:
     pres.add_argument("--deadline", type=float, default=420.0, help="抓取时间预算秒（默认 420）")
     pres.add_argument("--no-fetch", action="store_true", help="不抓 K 线（只看样本盘点与 gate）")
     pres.add_argument("--sample-plan", default=None, help="抽样计划 JSON（如 config/research_plan.json）；给出时 IC 只用各 horizon 的非重叠样本日")
+    pres.add_argument("--panel", default=None, help="历史面板库路径（data/history_panel.sqlite）；给出时快照与前向超额全部离线读面板，不联网")
     pres.set_defaults(func=cmd_research)
+
+    ppanel = sub.add_parser("panel", help="历史面板：CNEquity 湖 → data/history_panel.sqlite（研究专用，可选依赖）")
+    ppanel_sub = ppanel.add_subparsers(dest="panel_cmd", required=True)
+    ppanel_build = ppanel_sub.add_parser("build", help="构建/重建面板库（快照行 + 价格序列 + 基准）")
+    ppanel_build.add_argument("--lake-root", required=True, help="CNEquity data_root（含 lake/data/main 的目录）")
+    ppanel_build.add_argument("--out", default=str(ROOT / "data" / "history_panel.sqlite"), help="输出 sqlite 路径")
+    ppanel_build.add_argument("--bench", default="000300.SH", help="基准指数（默认 000300.SH 沪深300）")
+    ppanel_build.set_defaults(func=cmd_panel_build)
 
     psp = sub.add_parser("sample-plan", help="生成/解析事前截面日抽样计划（样本外验证用）")
     psp.add_argument("--plan", default=str(DEFAULT_PLAN), help="事前计划文件（默认 config/research_plan.json；不存在则生成）")

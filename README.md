@@ -93,6 +93,7 @@ lt-screener/
 │   ├── constraints.py         # 组合约束：相关性簇、单票/单簇上限、HHI/有效持仓
 │   ├── evaluation.py          # 账本评测：gate、前向收益、结算语义、bootstrap CI、walk-forward
 │   ├── research.py            # 研究检验：rank IC+Bonferroni / 随机基线 / 尾部超额 / DSR+PBO / 子区间稳健性 / 训练持有切分 / Kendall W / 相位敏感性
+│   ├── panel.py               # 历史面板（C1，可选依赖）：CNEquity 湖 → data/history_panel.sqlite；research --panel 离线重放，不进每日主链路
 │   ├── sampling.py            # 样本外截面日抽样：周网格、S20/S60、有效样本 n_eff、功效 required_n、regime 标签
 │   ├── audit.py               # 前视检查 + 逐日对账（账本回放、PIT 公告日、lots 漂移）
 │   ├── notify.py              # 推送：飞书/企微/钉钉/generic webhook + dry-run
@@ -102,12 +103,12 @@ lt-screener/
 │   ├── akguard.py             # akshare 接口守卫：锁定版本 1.21.3 + 关键接口清单存在性检查（CI 每跑必查）
 │   ├── report.py              # Markdown 周报 + HTML 看板（60日涨幅% / 簇列）
 │   ├── demo.py                # 合成样本（仅演示/自检）
-│   └── cli.py                 # demo / run / score / watch / alerts / research / sample-plan / audit / notify / ui / serve / calendar / paper(init|rebalance|report|quality|eval)
+│   └── cli.py                 # demo / run / score / watch / alerts / research / panel / sample-plan / audit / notify / ui / serve / calendar / paper(init|rebalance|report|quality|eval)
 ├── .github/
 │   ├── workflows/weekly.yml   # 周跑：workflow_dispatch（preview/notify 输入）+ schedule 兜底
 │   └── scripts/check_state.py # CI 状态断言：报告存在、观察池非空、快照库行数 ≥ 门槛
 ├── ops/                       # cron_dispatch.mjs + wrangler.toml（Cloudflare Worker 准点触发 workflow_dispatch）
-├── tests/                     # 272 个 unittest（含 rules 单一路径静态守卫）
+├── tests/                     # 272+ 个 unittest（panel 读湖测试在无 polars 环境自动跳过）
 ├── data/                      # screener.db、paper.db（运行时生成，不进 git，CI 用 actions/cache）
 └── out/                       # 报告输出
 ```
@@ -195,6 +196,20 @@ lt-screener/
 前向超额统一用**可执行口径**（与账本一致）：信号日 d 的排名 → **T+1 开盘价入场 → 再持有 h 个交易日开盘价出场**，基准用相同两个日期的指数开盘价；不用 d 日收盘价当入场价（快照收盘后才生成，那是 same_close 前视）。参与检验的股票池是 `screen(..., require_trend=True)` 的候选（年线已验证），不把没验证趋势的股票混进横截面。
 
 快照库只有 1~2 个交易日时：IC/随机基线/尾部超额均报「截面天数 < 10」，DSR/PBO 同样拒绝，Kendall W「至少需要 3 期」，相位「不足 20 个交易日」——全部拒绝，符合设计。
+
+### 历史面板离线重放（`panel` + `research --panel`，C1）
+
+在线快照库每周累积 1 天，IC=0.05 功效要 35 个截面 ≈2.9 年——为了**现在**就让八项检验有真实答案，`panel.py` 把 [CNEquity](https://github.com/rootSunc/CNEquity)（Apache-2.0）本地数据湖构建成历史面板，供 `research --panel` 一次性离线重放：
+
+- `python -m lt_screener panel build --lake-root <cnequity data_root>` → `data/history_panel.sqlite`：
+  - `snapshot` 表与每日快照库**完全同构**（含窗口内退市股——防幸存者偏差；CNEquity 自动恢复退市股日线），`screen()` 看到的行与主链路一模一样，规则单一路径不受破坏；
+  - 财务指标按 **announce_date（首次披露日）PIT 对齐**：快照日 d 只能看到 d 之前已披露的最新报告期；估值（pe_ttm/pb/total_mv）用湖的逐日 valuation_metrics，亏损公司 0 占位转 None；
+  - `close_to_ma250` 从湖内日线 + 复权因子现算（分子分母同一复权序列，比值与复权方向无关）；不足 250 个交易日 → None（次新走 trend 缺失分支）；
+  - `bar`/`bench` 存价格序列，`research.forward_excess` 直接消费——历史前向超额**不联网**；
+  - 湖没有的数据（如逐日股息率）置 None 并写进 `panel_meta` 的 gap 清单，交给因子数据质量守卫（B2）显式处理，不静默造数。
+- `python -m lt_screener research --panel data/history_panel.sqlite`：快照与前向超额全部离线读面板；面板快照日是**月度截面**（36 期刚好过 DSR/PBO ≥32 与 ≥2 完整年度门槛，相距 20+ 交易日 → horizon≤20 时 n_eff≈n），与 `--sample-plan`（周网格）互斥。
+- **依赖边界**：读湖需要 `polars`（`pip install cnequity` 的环境里跑 `panel build`）；主链路保持纯 stdlib，`research --panel` 只在无 polars 时才报错。湖版本变化导致列名不符 → `PanelError` 明确报错，不静默错数。
+- 已知边界：ST 历史状态需湖的 `trading_status` 回填（`cne backfill trading_status`）；面板用当前名，name_contains 排除照常工作。
 
 ### 样本外截面日抽样（`sample-plan`）
 

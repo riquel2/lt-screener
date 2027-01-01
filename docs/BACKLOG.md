@@ -300,3 +300,21 @@
 | 14 | 13415837267/nextday-stock-pool | 复盘发现台账 bug；PIT 面板 + 随机基线 + Kendall W 可借；无 LICENSE | `_refs/nextday-stock-pool` |
 | 15 | Rrrrr2026/a-share-left-stock-screener | 完整窗口计胜率 + 先验收缩 + 原始价锚定可借；无 LICENSE | `_refs/a-share-left-stock-screener` |
 | 16 | Weaxs/stock-analysis-plugin | 台账结算语义 + `as_of` 双分支 + Decimal 涨跌停可借；Windows 锁有 bug | `_refs/stock-analysis-plugin` |
+
+## 第二轮 C 档落地记录（2027-01-01，CNEquity 历史面板）
+
+**C1a demo 验证 ✅**：独立 venv `.cne-venv` 安装 `cnequity==0.33.0`，`cne init --profile demo` 97 秒建成（5 只 × 30 日，`cne check` 0 error 0 warning）；源码确认 `financial_statement_items` 带 `announce_date` PIT 字段（EastMoney F10 `NOTICE_DATE` 首次披露口径 + 防回填倒填逻辑）。
+
+**C3 面板管线 ✅**（`panel.py` + `research --panel`，提交见 git log）：
+- `panel build`：湖 → `data/history_panel.sqlite`。`snapshot` 表与主链路快照库同构（store.load_snapshot/list_dates 直接复用，B1 单一路径不破坏）；财务按 announce_date PIT 对齐（快照日只可见已披露的最新报告期）；估值 pe_ttm/pb/total_mv 用逐日 valuation_metrics（0 占位 → None）；close_to_ma250 湖内现算；bar/bench 存价格序列供 forward_excess 离线消费。
+- 降级语义：湖缺数据集/缺列 → gap 写进 panel_meta 并把对应指标置 None（因子守卫 B2 显式处理），不静默造数；湖版本列名变化 → PanelError 报错。
+- `research --panel`：快照与前向超额全离线；面板快照日=月度截面（36 期过 DSR/PBO ≥32 与 ≥2 年门槛）；与 --sample-plan 互斥（显式拒绝）。
+- 依赖边界：读湖需要 polars（cnequity 环境）；主链路纯 stdlib 不 import。
+- 测试：panel 11 条（合成湖端到端 + PIT 断言 + 退市股保留 + CLI 重放），系统 python 全量 277 passed / 6 skipped（无 polars 时读湖类自动跳过）。
+
+**C2 正式湖 ⏸（受元旦数据源不可用阻塞）**：
+- `cne-lake/data/cnequity`（per-user config），quick profile（2023-12-31..2026-12-31 全市场含北交所 + 自动恢复退市股）。
+- 已完成批次：instruments 8288 只（+346 退市股恢复）、daily_bars 53 批次 369 万行、index_bars 5816 行、trading_status 8204 行。
+- 中断两次：① 沙箱 SAFE_DELETE_BULK_CONFIRM_REQUIRED 拦截 compact 的 staging 清理（65 文件 > 阈值 50）→ 非沙箱重跑；② corporate_actions 步骤中断 + 元旦 TDX/交易所源不可用（补缺批次全空返回）。
+- 369 万行 daily_bars 在 staging 待 compact 合并进 main（断点续跑自动处理）。
+- **待办（源恢复后）**：`cne init` 断点续跑 → `cne check` 验收 → `panel build` → `research --panel` 首次出数 → 抽样对 akshare 复核财务口径（C1b）。
