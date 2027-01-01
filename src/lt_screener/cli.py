@@ -1114,6 +1114,34 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_calendar(args: argparse.Namespace) -> int:
+    """交易日历：--refresh 刷新精确日历文件；打印今天判定与接下来 N 个交易日。"""
+    from datetime import date as _date
+
+    if args.refresh:
+        try:
+            info = trade_calendar.refresh_calendar()
+        except Exception as exc:  # noqa: BLE001 - 网络/akshare 不可用时给出可读提示
+            print(f"[calendar] 刷新失败：{exc}", file=sys.stderr)
+            return 2
+        print(
+            f"[calendar] 已写入 {info['path']}：{info['count']} 个交易日 "
+            f"（{info['first']} ~ {info['last']}，来源 {info['source']}）"
+        )
+    day = trade_calendar._as_date(args.date) if args.date else trade_calendar.now_cn().date()
+    ok, src = trade_calendar.trade_day_info(day)
+    print(f"[calendar] {day.isoformat()} 是否交易日：{ok}（依据={src}）")
+    nxt = trade_calendar.next_trade_day(day, include_self=False)
+    days: list[str] = []
+    cur = nxt
+    for _ in range(max(1, int(args.days))):
+        days.append(cur.isoformat())
+        cur = trade_calendar.next_trade_day(cur)
+    print(f"[calendar] 接下来 {len(days)} 个交易日：" + "、".join(days))
+    print(f"[calendar] 最近已收盘交易日：{trade_calendar.latest_closed_trade_day().isoformat()}")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
@@ -1280,9 +1308,15 @@ def build_parser() -> argparse.ArgumentParser:
     pn.add_argument("--text", default=None, help="要发送的文本")
     pn.add_argument("--file", default=None, help="要发送的文件（Markdown 等）")
     pn.add_argument("--webhook", default=None, help="webhook 地址（默认读环境变量 LT_NOTIFY_WEBHOOK）")
-    pn.add_argument("--kind", default=None, help="覆盖平台识别：feishu/wecom/dingtalk/generic")
+    pn.add_argument("--kind", default=None, help="覆盖平台识别：feishu/wecom/dingtalk/ntfy/generic")
     pn.add_argument("--dry-run", action="store_true", help="只打印将发送的摘要，不发请求")
     pn.set_defaults(func=cmd_notify)
+
+    pc = sub.add_parser("calendar", help="交易日历：--refresh 从 akshare 刷新精确日历并落盘（修 2027+ 兜底盲区）")
+    pc.add_argument("--refresh", action="store_true", help="拉全量交易日历并写 data/trade_calendar.json")
+    pc.add_argument("--days", type=int, default=5, help="打印接下来 N 个交易日（默认 5）")
+    pc.add_argument("--date", default=None, help="查看某天是否交易日（默认今天）")
+    pc.set_defaults(func=cmd_calendar)
     return p
 
 

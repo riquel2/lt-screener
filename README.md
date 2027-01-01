@@ -62,6 +62,10 @@ python -m lt_screener ui --ledger ""        # 不读账本库（该页显示空�
 python -m lt_screener serve                 # 交易日 15:00 后当天首次自动跑 run(落库)+alerts+ui
 python -m lt_screener serve --intraday 900  # 可选：盘中每 15 分钟 run --dry-run + ui，页面标「盘中预演」
 
+# 10) 交易日历（精确日历文件优先，2027+ 不再只看兜底）
+python -m lt_screener calendar --refresh   # akshare 拉全量交易日 → data/trade_calendar.json（覆盖到 2027-12-31）
+python -m lt_screener calendar             # 查看今天是否交易日 + 接下来 5 个交易日
+
 # 单测
 python -m unittest discover -s tests
 ```
@@ -95,12 +99,12 @@ lt-screener/
 │   ├── trade_calendar.py      # 交易日门禁（XSHG 日历 + 兜底，15:00 收盘线）
 │   ├── report.py              # Markdown 周报 + HTML 看板（60日涨幅% / 簇列）
 │   ├── demo.py                # 合成样本（仅演示/自检）
-│   └── cli.py                 # demo / run / score / watch / alerts / research / sample-plan / audit / notify / ui / serve / paper(init|rebalance|report|eval)
+│   └── cli.py                 # demo / run / score / watch / alerts / research / sample-plan / audit / notify / ui / serve / calendar / paper(init|rebalance|report|eval)
 ├── .github/
 │   ├── workflows/weekly.yml   # 周跑：workflow_dispatch（preview/notify 输入）+ schedule 兜底
 │   └── scripts/check_state.py # CI 状态断言：报告存在、观察池非空、快照库行数 ≥ 门槛
 ├── ops/                       # cron_dispatch.mjs + wrangler.toml（Cloudflare Worker 准点触发 workflow_dispatch）
-├── tests/                     # 207 个 unittest
+├── tests/                     # 215 个 unittest
 ├── data/                      # screener.db、paper.db（运行时生成，不进 git，CI 用 actions/cache）
 └── out/                       # 报告输出
 ```

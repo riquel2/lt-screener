@@ -307,10 +307,11 @@ def trading_days_between(start: date | str, end: date | str) -> list[date]:
 
 
 def calendar_confidence(trade_days: Sequence[date | str]) -> dict[str, Any]:
-    """统计交易日序列里有多少天来自精确日历（xshg）、多少天来自兜底近似。
+    """统计交易日序列里有多少天来自精确日历（xshg/精确日历文件）、多少天来自兜底近似。
 
-    exchange_calendars 的 XSHG 只覆盖到内置数据末端；越界后 trade_calendar 退化为
-    「工作日 - 固定假日」，所以越界的日期只能当**投影**，评估时需用当时日历重算。
+    exchange_calendars 的 XSHG 只覆盖到内置数据末端；越界后若没有 `data/trade_calendar.json`
+    精确日历文件（`calendar --refresh` 生成），trade_calendar 退化为「工作日 - 固定假日」，
+    所以越界的日期只能当**投影**，评估时需用当时日历重算。
 
     Returns:
         {"days", "xshg", "fallback", "first_fallback", "last_xshg"}
@@ -322,7 +323,7 @@ def calendar_confidence(trade_days: Sequence[date | str]) -> dict[str, Any]:
     last_x: str | None = None
     for d in trade_days:
         _, src = trade_calendar.trade_day_info(d)
-        if src == "xshg":
+        if src in ("xshg", "calendar"):
             n_x += 1
             last_x = _iso(d)
         else:

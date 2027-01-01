@@ -6,15 +6,22 @@
   避免周六拿周五的快照当成当天调仓单，也避免盘中拿未收盘的行情当收盘信号。
 
 实现取舍：
-- 优先用 `exchange_calendars` 的 XSHG 日历（精确，但只覆盖到它内置数据末端，2026-12-31）；
-- 日历库不可用或日期越界时退化为「周一至周五 + 固定法定假日表」兜底：宁可放行下一次运行，
-  也不要因为日历数据过期把整条流水线卡死（兜底路径会在返回值里标注 `calendar="fallback"`）。
+- 优先读「精确日历文件」（`data/trade_calendar.json`，由 `calendar --refresh` 从 akshare 拉全量
+  交易日并落盘，覆盖到 2027-12-31），命中范围返回 `calendar`；
+- 其次用 `exchange_calendars` 的 XSHG 日历（仅覆盖到 2026-12-31，越界抛错）；
+- 都不可用时退化为「周一至周五 + 固定法定假日表」兜底（返回值标注 `fallback`）：
+  宁可放行下一次运行，也不要因为日历数据过期把整条流水线卡死。
+  注意兜底表只有元旦/劳动节/国庆，**春节/清明/端午/中秋等农历假日识别不到**，
+  会用「行情时间戳对不上基准日」的方式失败（安全失败，但会触发误报告警）。
 """
 
 from __future__ import annotations
 
+import json
+import os
 from datetime import date, datetime, time as dtime, timedelta, timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, Sequence
 
 # 中国无夏令时，固定 UTC+8 比 zoneinfo 稳（Windows 常缺 tzdata）
 CN_TZ = timezone(timedelta(hours=8))
@@ -29,6 +36,87 @@ _STATIC_HOLIDAYS = {
 
 _cal_cache: list[Any] = []
 _CAL_LOADED = False
+
+# 精确日历文件缓存：(path, mtime) -> (日期集合, 最早, 最晚)
+_FILE_CAL_CACHE: dict[tuple[str, float], tuple[frozenset[str], str, str]] = {}
+
+
+def calendar_path() -> Path:
+    """精确日历文件路径（可用 LT_CALENDAR_FILE 覆盖，默认 data/trade_calendar.json）。"""
+    return Path(os.environ.get("LT_CALENDAR_FILE") or "data/trade_calendar.json")
+
+
+def _file_calendar(path: Path | None = None) -> tuple[frozenset[str], str, str] | None:
+    """读精确日历文件并缓存（按 mtime 失效）；文件缺失/损坏返回 None。"""
+    p = path or calendar_path()
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = (str(p), st.st_mtime)
+    hit = _FILE_CAL_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        dates = frozenset(str(x)[:10] for x in (payload.get("dates") or []))
+    except Exception:  # noqa: BLE001 - 坏文件不影响主流程，退回 xshg/fallback
+        return None
+    if not dates:
+        return None
+    val = (dates, min(dates), max(dates))
+    _FILE_CAL_CACHE.clear()  # 只留最新一份，避免长期运行累积
+    _FILE_CAL_CACHE[key] = val
+    return val
+
+
+def fetch_trade_calendar() -> list[str]:
+    """从 akshare 拉全量交易日（升序 ISO 字符串）；akshare 接口名有新旧两版。"""
+    import akshare as ak  # type: ignore[import-untyped]
+
+    # akshare 1.20.45 起 tool_trade_date_hist_sina 更名为 calendar_trade_date_hist_sina
+    fn = getattr(ak, "calendar_trade_date_hist_sina", None) or getattr(ak, "tool_trade_date_hist_sina")
+    df = fn()
+    col = "trade_date"
+    return sorted({str(x)[:10] for x in df[col]})
+
+
+def refresh_calendar(
+    dates: Sequence[str] | None = None,
+    *,
+    path: Path | str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """写入精确日历文件（dates 为空时从 akshare 拉取）。
+
+    Args:
+        dates: 交易日列表（测试/离线注入）；缺省走 akshare。
+        path: 输出文件；缺省 `calendar_path()`。
+        now: 用于写 updated_at（北京时间）。
+
+    Returns:
+        写入的元信息 {"source", "updated_at", "count", "first", "last", "path"}。
+
+    Raises:
+        ValueError: 拉取结果为空（避免用空日历覆盖）。
+    """
+    ds = sorted({str(x)[:10] for x in dates}) if dates is not None else fetch_trade_calendar()
+    if not ds:
+        raise ValueError("交易日历为空（未覆盖到任何交易日），拒绝写入")
+    p = Path(path) if path else calendar_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "source": "akshare",
+        "updated_at": now_cn(now).isoformat(timespec="seconds"),
+        "count": len(ds),
+        "first": ds[0],
+        "last": ds[-1],
+    }
+    p.write_text(
+        json.dumps({**meta, "dates": ds}, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    return {**meta, "path": str(p)}
 
 
 def _xshg() -> Any | None:
@@ -63,14 +151,23 @@ def now_cn(now: datetime | None = None) -> datetime:
 
 
 def trade_day_info(d: date | str | datetime) -> tuple[bool, str]:
-    """(是否交易日, 依据来源 'xshg' | 'fallback')。"""
+    """(是否交易日, 依据来源 'calendar' | 'xshg' | 'fallback')。"""
     day = _as_date(d)
+    iso = day.isoformat()
+    # 1) 精确日历文件（akshare 落到 data/trade_calendar.json）：文件覆盖范围内以它为准
+    fc = _file_calendar()
+    if fc is not None:
+        dates, lo, hi = fc
+        if lo <= iso <= hi:
+            return iso in dates, "calendar"
+    # 2) exchange_calendars 的 XSHG（以内置数据末端为界）
     cal = _xshg()
     if cal is not None:
         try:
-            return bool(cal.is_session(day.isoformat())), "xshg"
+            return bool(cal.is_session(iso)), "xshg"
         except Exception:  # noqa: BLE001 - 日期越界（日历数据末端之后）
             pass
+    # 3) 兜底近似：工作日 − 固定假日表
     if day.weekday() >= 5:
         return False, "fallback"
     return (day.month, day.day) not in _STATIC_HOLIDAYS, "fallback"

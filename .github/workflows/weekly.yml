@@ -68,6 +68,8 @@ jobs:
 
       - name: Resolve trade date
         run: |
+          # 先刷新精确交易日历（akshare → data/trade_calendar.json；失败则用仓库里的旧文件/兜底）
+          python -m lt_screener calendar --refresh || echo "日历刷新失败，沿用已有日历/兜底"
           if [ -n "$TRADE_DATE" ]; then
             DATE="$TRADE_DATE"
           else
@@ -75,8 +77,34 @@ jobs:
           fi
           echo "DATE=$DATE" >> "$GITHUB_ENV"
           echo "resolved trade date: $DATE (preview=$PREVIEW, notify=$NOTIFY)"
+          # 幂等守卫：非预演时，若该基准日已「快照 + 账本净值」齐全（节假日回退到上一交易日 /
+          # 同一天被重复触发），跳过后续步骤，避免重复调仓报错造成假失败告警。
+          SKIP="false"
+          if [ "$PREVIEW" != "true" ] && [ -f data/paper.db ] && [ -f data/screener.db ]; then
+            SKIP="$(python - "$DATE" <<'PY'
+          import sqlite3, sys
+          d = sys.argv[1]
+          try:
+              c = sqlite3.connect("data/paper.db")
+              has_nav = c.execute("SELECT 1 FROM nav WHERE date=?", (d,)).fetchone() is not None
+              c.close()
+          except Exception:
+              has_nav = False
+          try:
+              s = sqlite3.connect("data/screener.db")
+              n = s.execute("SELECT COUNT(*) FROM snapshot WHERE snap_date=?", (d,)).fetchone()[0]
+              s.close()
+          except Exception:
+              n = 0
+          print("true" if (has_nav and n > 0) else "false")
+          PY
+          )"
+          fi
+          echo "SKIP=$SKIP" >> "$GITHUB_ENV"
+          echo "skip? $SKIP（true 表示该基准日已处理完，无需重跑）"
 
       - name: Fetch snapshot + score (+ report)
+        if: env.SKIP != 'true'
         run: |
           ARGS="--date $DATE --deadline 900 --trend-deadline 360 --workers 6"
           if [ "$PREVIEW" = "true" ]; then
@@ -90,7 +118,7 @@ jobs:
           fi
 
       - name: Paper ledger + alerts + eval + audit
-        if: env.PREVIEW != 'true'
+        if: env.SKIP != 'true' && env.PREVIEW != 'true'
         run: |
           if [ ! -f data/paper.db ]; then
             python -m lt_screener paper init --date "$DATE"
@@ -101,11 +129,11 @@ jobs:
           python -m lt_screener audit --today "$DATE"
 
       - name: Build offline dashboard (ui)
-        if: env.PREVIEW != 'true'
+        if: env.SKIP != 'true' && env.PREVIEW != 'true'
         run: python -m lt_screener ui --out out
 
       - name: Deploy dashboard to Cloudflare Pages
-        if: env.PREVIEW != 'true'
+        if: env.SKIP != 'true' && env.PREVIEW != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -120,7 +148,7 @@ jobs:
           fi
 
       - name: Notify
-        if: env.PREVIEW != 'true' && env.NOTIFY == 'true'
+        if: env.SKIP != 'true' && env.PREVIEW != 'true' && env.NOTIFY == 'true'
         run: |
           if [ -n "$LT_NOTIFY_WEBHOOK" ]; then
             python -m lt_screener notify --file "out/$DATE/观察池周报.md"
@@ -129,7 +157,7 @@ jobs:
           fi
 
       - name: Save databases
-        if: env.PREVIEW != 'true'
+        if: env.SKIP != 'true' && env.PREVIEW != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -138,7 +166,7 @@ jobs:
           key: lt-db-${{ github.run_id }}
 
       - name: Commit reports (idempotent)
-        if: env.PREVIEW != 'true'
+        if: env.SKIP != 'true' && env.PREVIEW != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
