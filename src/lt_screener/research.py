@@ -322,9 +322,27 @@ def trial_matrix(
          "trials": [{"name", "weights", "series"}]}；series 与 dates 等长且全部非空。
     """
     dim_names = list(current_weights)
+    # 零覆盖维度剔除：面板/样本里某个维度对所有票都缺失（如湖无股息数据 →
+    # 股东回报全 None）时，把它从试验方案里去掉，权重在可用维度上重归一——
+    # 与 engine.score_pool 综合分「可用维度重归一」同一口径，否则含缺失维度的
+    # 随机方案对全部日期返回 None，有效截面恒 0。
+    cov: dict[str, int] = {d: 0 for d in dim_names}
+    for m in dims_by_date.values():
+        for dv in m.values():
+            for dname in dv:
+                if dname in cov:
+                    cov[dname] += 1
+    usable = [d for d in dim_names if cov[d] > 0]
+    dropped = [d for d in dim_names if cov[d] == 0]
+    if not usable:
+        base: dict[str, Any] = {"gate_ok": False, "refusal": None, "days": 0, "dates": [], "top_n": int(top_n), "trials": []}
+        base["refusal"] = "所有维度在本样本均无覆盖，无法构造试验矩阵"
+        return base
+    denom = sum(float(current_weights[d]) for d in usable) or 1.0
     dates_all = [d for d in sorted(dims_by_date) if d in fwd_by_date and dims_by_date[d]]
     base: dict[str, Any] = {
         "gate_ok": False, "refusal": None, "days": len(dates_all), "dates": [], "top_n": int(top_n), "trials": [],
+        "dropped_dims": dropped,
     }
     if len(dates_all) < int(min_days):
         base["refusal"] = (
@@ -333,11 +351,13 @@ def trial_matrix(
         return base
 
     rng = random.Random(int(seed))
-    plans: list[tuple[str, dict[str, float]]] = [("current", {d: float(current_weights[d]) for d in dim_names})]
+    plans: list[tuple[str, dict[str, float]]] = [
+        ("current", {d: float(current_weights[d]) / denom for d in usable})
+    ]
     for i in range(int(n_samples)):
-        raw = {d: rng.expovariate(1.0) for d in dim_names}
+        raw = {d: rng.expovariate(1.0) for d in usable}
         total = sum(raw.values()) or 1.0
-        plans.append((f"random_{i:02d}", {d: raw[d] / total for d in dim_names}))
+        plans.append((f"random_{i:02d}", {d: raw[d] / total for d in usable}))
 
     series: list[list[float | None]] = []
     for _, w in plans:

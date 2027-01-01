@@ -80,9 +80,15 @@ METRIC_FIELDS = (
 )
 
 # 湖数据集 → 面板所需列（build 时校验；湖版本变化 → 明确报错而非静默错数）。
+# 注：湖的 valuation_metrics 没有 turnover_rate 列（2027-01 实测 DESCRIBE），
+# 面板 turnover_rate 恒为 None，由 engine 的因子守卫显式处理。
 LAKE_DAILY_COLS = ("symbol", "trade_date", "open", "close", "amount")
 LAKE_INSTRUMENT_COLS = ("symbol", "name", "exchange", "asset_type", "list_date", "delist_date")
-LAKE_VALUATION_COLS = ("symbol", "trade_date", "pe_ttm", "pb", "total_mv", "turnover_rate")
+LAKE_VALUATION_COLS = ("symbol", "trade_date", "pe_ttm", "pb", "total_mv")
+LAKE_FINANCIAL_COLS = (
+    "symbol", "report_period", "statement_type", "item_code", "item_value",
+    "announce_date", "consolidation", "vintage_kind",
+)
 
 # 财务四维指标 → 湖 item 命名的候选映射（真实列名落盘后以 DESCRIBE 为准）。
 FIN_METRICS = ("roe", "gross_margin", "net_margin", "revenue_yoy", "profit_yoy", "ocf_to_netprofit", "debt_ratio")
@@ -353,13 +359,17 @@ def _zero_to_none(v: Any) -> float | None:
 # ---------------------------------------------------------------------------
 
 def _preload_valuation(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[str, dict[str, float | None]]]:
-    """valuation_metrics → {date: {symbol: {pe_ttm, pb, total_mv, turnover_rate}}}。"""
+    """valuation_metrics → {date: {symbol: {pe_ttm, pb, total_mv, turnover_rate}}}。
+
+    湖无 turnover_rate 列 → 面板恒 None（显式 gap，不静默）。
+    """
     pl = _require_polars()
     try:
         df = _read_lake(lake_root, "valuation_metrics", LAKE_VALUATION_COLS)
     except PanelError as exc:
         gaps.append(f"valuation_metrics: {exc}")
         return {}
+    gaps.append("turnover_rate: 湖 valuation_metrics 无该列 → 面板恒 None（因子守卫处理）")
     idx: dict[str, dict[str, dict[str, float | None]]] = {}
     for r in df.iter_rows(named=True):
         d = str(r["trade_date"])
@@ -384,18 +394,30 @@ def _preload_financials(
     """
     pl = _require_polars()
     try:
-        df = _read_lake(lake_root, "financial_statement_items")
+        df = _read_lake(lake_root, "financial_statement_items", LAKE_FINANCIAL_COLS)
     except PanelError as exc:
         gaps.append(f"financial_statement_items: {exc}")
         return {}
     if "announce_date" not in df.columns:
         gaps.append(f"financial_statement_items: 无 announce_date 列（实际 {list(df.columns)}），财务因子置 None")
         return {}
-    mapper = _fin_item_mapper(df)
+    mapper, item_col, value_col = _fin_item_mapper(df)
     if not mapper:
         gaps.append(f"financial_statement_items: 未识别到 {FIN_METRICS} 对应的 item，财务因子置 None")
         return {}
-    facts = _normalize_financials(df, mapper)
+    missing_items = [m for m in FIN_METRICS if m not in mapper]
+    if missing_items:
+        gaps.append(
+            "financial_statement_items: 湖缺指标 "
+            + ",".join(missing_items)
+            + " → 置 None（2027-01 实测 indicator 只有 roe/gross_margin/revenue_yoy/net_profit_yoy）"
+        )
+    # 只保留合并报表口径（湖 consolidation ∈ {consolidated, None}），减少重复行。
+    if "consolidation" in df.columns:
+        df = df.filter(pl.col("consolidation").is_null() | (pl.col("consolidation") == "consolidated"))
+    if item_col:
+        df = df.filter(pl.col(item_col).is_in(list(mapper.values())))
+    facts = _normalize_financials(df, mapper, item_col, value_col)
     facts.sort(key=lambda t: (t[0], t[2], t[1]))  # symbol → report_date → announce_date
     per_symbol: dict[str, list[tuple[str, str, dict[str, float | None]]]] = {}
     for sym, announce, report, vals in facts:
@@ -418,16 +440,21 @@ def _preload_financials(
     return idx
 
 
-def _fin_item_mapper(df: Any) -> dict[str, str]:
-    """探测财务 item 的命名形态 → {面板指标名: 湖列名/item 名}。
+def _fin_item_mapper(df: Any) -> tuple[dict[str, str], str, str]:
+    """探测财务 item 的命名形态 → ({面板指标名: item 码}, item 列名, value 列名)。
 
-    宽格式（每指标一列）优先；长格式（item/value 行）次之。
+    宽格式（每指标一列）优先；长格式（item/value 行）次之。湖 2027-01 实测为
+    长格式：statement_type='indicator' 的 item_code 有
+    roe / gross_margin / revenue_yoy / net_profit_yoy（net_margin、
+    ocf_to_netprofit、debt_ratio 湖里没有 → 对应面板指标置 None）。
     """
     cols = set(df.columns)
     wide = {m: m for m in FIN_METRICS if m in cols}
     if wide:
-        return wide
-    if "item" in cols and "value" in cols:
+        return wide, "", ""
+    item_col = next((c for c in ("item", "item_code") if c in cols), None)
+    value_col = next((c for c in ("value", "item_value") if c in cols), None)
+    if item_col and value_col:
         # 长格式：item 值里找指标名（含常见别名）
         aliases = {
             "roe": ("roe", "weighted_roe", "avg_roe"),
@@ -438,30 +465,32 @@ def _fin_item_mapper(df: Any) -> dict[str, str]:
             "ocf_to_netprofit": ("ocf_to_netprofit", "ocf_to_np", "经营活动产生的现金流量净额/净利润"),
             "debt_ratio": ("debt_ratio", "debt_asset_ratio", "zcfzl"),
         }
-        items = set(str(x) for x in df["item"].unique().to_list())
+        items = set(str(x) for x in df[item_col].unique().to_list())
         mapper = {m: next((a for a in cands if a in items), None) for m, cands in aliases.items()}
-        return {m: v for m, v in mapper.items() if v}
-    return {}
+        return {m: v for m, v in mapper.items() if v}, item_col, value_col
+    return {}, "", ""
 
 
-def _normalize_financials(df: Any, mapper: Mapping[str, str]) -> list[tuple[str, str, str, dict[str, float | None]]]:
+def _normalize_financials(df: Any, mapper: Mapping[str, str], item_col: str = "", value_col: str = "") -> list[tuple[str, str, str, dict[str, float | None]]]:
     """财务表 → [(symbol, announce_date, report_date, {指标: 值})]。
 
     宽格式（每指标一列）一行即一个 fact；长格式（item/value）同
-    (symbol, announce, report) 的多行聚合成一个 fact。
+    (symbol, announce, report) 的多行聚合成一个 fact。同 fact 重复行（湖的
+    重叠回补产生同 revision 冗余行）首次写入为准，不覆盖。
     """
     cols = set(df.columns)
     report_col = next((c for c in ("report_date", "report_period", "period", "end_date") if c in cols), None)
-    if "item" in cols and "value" in cols:
+    if item_col and value_col:
         agg: dict[tuple[str, str, str], dict[str, float | None]] = {}
-        item_col = "item"
         for r in df.iter_rows(named=True):
             item = str(r.get(item_col))
             m = next((k for k, col in mapper.items() if col == item), None)
             if m is None:
                 continue
             key = (str(r.get("symbol")), str(r.get("announce_date")), str(r.get(report_col) if report_col else r.get("announce_date")))
-            agg.setdefault(key, {})[m] = _f(r.get("value"))
+            vals = agg.setdefault(key, {})
+            if m not in vals or vals[m] is None:  # 首次为准（同值冗余行无害）
+                vals[m] = _f(r.get(value_col))
         return [(s, a, rep, vals) for (s, a, rep), vals in agg.items()]
     out: list[tuple[str, str, str, dict[str, float | None]]] = []
     for r in df.iter_rows(named=True):
@@ -478,7 +507,12 @@ def _normalize_financials(df: Any, mapper: Mapping[str, str]) -> list[tuple[str,
 
 
 def _preload_industry(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[str, str]]:
-    """industry_members → {date: {symbol: industry}}（进入/退出日期区间索引）。"""
+    """industry_members → {date: {symbol: industry}}（按 as_of_date 的月度 PIT 索引）。
+
+    湖 2027-01 实测：classification_system 全为 'sw'，*name 列全为 null，只有代码。
+    分组粒度选 **SW 二级码（l2_code）**——industry_name 是三级码（组太小，百分位
+    退化为噪声），一级码太粗；与主链路的腾讯行业粒度相近。无法给中文名，记 gap。
+    """
     pl = _require_polars()
     try:
         df = _read_lake(lake_root, "industry_members")
@@ -486,11 +520,17 @@ def _preload_industry(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[
         gaps.append(f"industry_members: {exc}")
         return {}
     sym_col = next((c for c in ("symbol", "code", "sec_code") if c in df.columns), None)
-    ind_col = next((c for c in ("industry", "industry_name", "name") if c in df.columns), None)
+    ind_col = next(
+        (c for c in ("industry", "l2_code", "industry_name", "name") if c in df.columns), None
+    )
     if sym_col is None or ind_col is None:
         gaps.append(f"industry_members: 未识别 symbol/industry 列（实际 {list(df.columns)}），行业置 None")
         return {}
-    entry_col = next((c for c in ("entry_date", "in_date", "start_date", "effective_date") if c in df.columns), None)
+    # 湖只有代码没有行业名（l1/l2/l3_name 全 null）→ 面板 industry 是 SW 二级码。
+    gaps.append(
+        "industry: 湖行业名全 null → 面板 industry 为 SW 二级码（l2_code），按 as_of_date PIT"
+    )
+    date_col = next((c for c in ("as_of_date", "entry_date", "in_date", "start_date", "effective_date") if c in df.columns), None)
     exit_col = next((c for c in ("exit_date", "out_date", "end_date") if c in df.columns), None)
     members: list[tuple[str, str, str | None, str | None]] = []
     for r in df.iter_rows(named=True):
@@ -498,7 +538,7 @@ def _preload_industry(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[
             (
                 str(r[sym_col]),
                 str(r[ind_col]),
-                None if entry_col is None or r[entry_col] is None else str(r[entry_col]),
+                None if date_col is None or r[date_col] is None else str(r[date_col]),
                 None if exit_col is None or r[exit_col] is None else str(r[exit_col]),
             )
         )
