@@ -543,6 +543,11 @@ def cmd_paper_rebalance(args: argparse.Namespace) -> int:
     lconn = paper.connect(args.ledger)
     factors = {} if (args.no_adjust or signal_date >= as_of) else _paper_adjust_factors(lconn, rows, as_of)
     rets = {} if (args.no_cluster or signal_date >= as_of) else _paper_cluster_returns(lconn, res.get("candidates") or [], cfg)
+    sig_closes = {
+        str(r["code"]): float((r.get("metrics") or {}).get("close"))
+        for r in sig_rows
+        if (r.get("metrics") or {}).get("close") is not None
+    }
     summary = paper.rebalance(
         lconn,
         res,
@@ -554,14 +559,20 @@ def cmd_paper_rebalance(args: argparse.Namespace) -> int:
         signal_date=signal_date,
         adjust_factors=factors,
         returns_by_code=rets,
+        signal_closes=sig_closes,
     )
 
     text = paper.render_report(lconn, cfg)
+    quality = paper.fill_quality(lconn)
+    quality_text = paper.render_fill_quality(quality)
     lconn.close()
     out_dir = Path(args.out) / "paper"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"模拟账本_{as_of}.md").write_text(text, encoding="utf-8")
     (out_dir / "模拟账本.md").write_text(text, encoding="utf-8")
+    (out_dir / f"成交质量_{as_of}.md").write_text(quality_text, encoding="utf-8")
+    (out_dir / "成交质量.md").write_text(quality_text, encoding="utf-8")
+    (out_dir / "成交质量.json").write_text(json.dumps(quality, ensure_ascii=False, indent=2), encoding="utf-8")
 
     basis_txt = "开盘成交" if summary["price_basis"] == "open" else "同收盘(乐观假设)"
     print(
@@ -596,6 +607,30 @@ def cmd_paper_report(args: argparse.Namespace) -> int:
     f = out_dir / "模拟账本.md"
     f.write_text(text, encoding="utf-8")
     print(f"报告: {f}")
+    return 0
+
+
+def cmd_paper_quality(args: argparse.Namespace) -> int:
+    """出成交质量小报告：滑点 / 隔夜跳空 / 费用，总览 + 按日汇总（不调仓、不联网）。"""
+    lconn = paper.connect(args.ledger)
+    payload = paper.fill_quality(lconn)
+    lconn.close()
+    text = paper.render_fill_quality(payload)
+    out_dir = Path(args.out) / "paper"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "成交质量.md").write_text(text, encoding="utf-8")
+    (out_dir / "成交质量.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not payload["trades"]:
+        print("[paper] 账本还没有成交记录；先执行 paper rebalance")
+    else:
+        print(
+            f"成交质量 | 成交 {payload['trades']} 笔（买 {payload['buy_count']} / 卖 {payload['sell_count']}）"
+            f" | 成交额 {payload['notional']:,.0f} | 费用 {payload['fee_bps']} bp"
+            f" | 滑点 {payload['slip_bps'] if payload['slip_bps'] is not None else '—'} bp"
+            f"（{payload['dated']} 笔可算） | 隔夜跳空 {payload['gap_bps'] if payload['gap_bps'] is not None else '—'} bp"
+            f"（{payload['gapped']} 笔可算） | 合计摩擦 {payload['friction_total']:,.2f}"
+        )
+    print(f"报告: {out_dir / '成交质量.md'}")
     return 0
 
 
@@ -752,7 +787,7 @@ def _build_trade_index(dates: Sequence[str], extra_days: Sequence[Any] | None = 
 
 
 def cmd_research(args: argparse.Namespace) -> int:
-    """四项研究检验：rank IC（+Bonferroni）、随机参数基线、Kendall W、调仓相位敏感性。
+    """六项研究检验：rank IC（+Bonferroni）、随机参数基线、尾部超额、DSR/PBO、Kendall W、调仓相位敏感性。
 
     样本不足时直接拒绝出数（不抓数、不联网），报告里给出「还差多少天」。
     IC 的 t 检验按重叠模型的有效样本 n_eff 计算（探索集 = 全快照日需修正；预注册样本日 n_eff≈n）。
@@ -921,9 +956,27 @@ def cmd_research(args: argparse.Namespace) -> int:
                 f"t {worst.get('t_naive', worst['t']):+.2f}→{worst['t']:+.2f}，p {worst.get('p_naive', worst['p']):.4f}→{worst['p']:.4f}）"
             )
         print(f"  [rank IC] 样本口径：{kind_txt}{extra}")
-    for name, key in (("随机基线", "random_weights"), ("Kendall W", "kendall_w"), ("相位敏感性", "phase")):
+    for name, key in (("随机基线", "random_weights"), ("尾部超额", "tail_excess"), ("Kendall W", "kendall_w"), ("相位敏感性", "phase")):
         node = payload[key]
-        print(f"  [{name}] {'✅ 通过' if node.get('gate_ok') else '⛔ 拒绝出数：' + str(node.get('refusal'))}")
+        if node.get("gate_ok") and key == "tail_excess":
+            print(
+                f"  [{name}] ✅ Top{node['top_n']} {node['horizon']}日平均超额 {node['top_mean'] * 100:+.2f}%"
+                f" · t {node['t']:+.2f}（p {node['p']:.4f}）· 正天数 {node['positive_days']}/{node['days']}"
+                f" · {'过门槛' if node.get('significant') else '未过门槛'}"
+            )
+        else:
+            print(f"  [{name}] {'✅ 通过' if node.get('gate_ok') else '⛔ 拒绝出数：' + str(node.get('refusal'))}")
+    dsr_node, pbo_node = payload["dsr"], payload["pbo"]
+    print(
+        f"  [DSR] ✅ DSR {dsr_node['dsr']:.3f}（门槛 {dsr_node['threshold']}）· SR {dsr_node['sr']:+.3f} vs SR* {dsr_node['sr0']:+.3f}"
+        f" · 试验 {dsr_node['n_trials']} 组" if dsr_node.get("gate_ok")
+        else f"  [DSR] ⛔ 拒绝出数：{dsr_node.get('refusal')}"
+    )
+    print(
+        f"  [PBO] ✅ PBO {pbo_node['pbo']:.3f} · {pbo_node['n_combos']} 种对拼 · 训练最优 SR {pbo_node['is_sharpe_best']:+.3f} → 测试 {pbo_node['oos_sharpe_best']:+.3f}"
+        if pbo_node.get("gate_ok")
+        else f"  [PBO] ⛔ 拒绝出数：{pbo_node.get('refusal')}"
+    )
     print(f"报告: {f}")
     return 0
 
@@ -1222,6 +1275,11 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--ledger", default=str(DEFAULT_LEDGER), help="账本库路径（默认 data/paper.db）")
     pd.set_defaults(func=cmd_paper_report)
 
+    pq = psub.add_parser("quality", help="成交质量小报告：滑点 / 隔夜跳空 / 费用，按日汇总（不调仓）")
+    pq.add_argument("--out", default=str(DEFAULT_OUT), help="输出根目录（默认 out/）")
+    pq.add_argument("--ledger", default=str(DEFAULT_LEDGER), help="账本库路径（默认 data/paper.db）")
+    pq.set_defaults(func=cmd_paper_quality)
+
     pe = psub.add_parser("eval", help="评测账本：gate + 前向收益 + 结算语义 + bootstrap CI")
     pe.add_argument("--config", default=str(DEFAULT_PAPER_CFG), help="账本参数（默认 config/paper.json）")
     pe.add_argument("--ledger", default=str(DEFAULT_LEDGER), help="账本库路径（默认 data/paper.db）")
@@ -1243,7 +1301,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--today", default=None, help="把哪天当作今天（默认系统日期）")
     pa.set_defaults(func=cmd_audit)
 
-    pres = sub.add_parser("research", help="研究检验：rank IC / 随机权重基线 / Kendall W / 调仓相位敏感性")
+    pres = sub.add_parser("research", help="研究检验：rank IC / 随机基线 / 尾部超额 / DSR+PBO / Kendall W / 相位敏感性")
     pres.add_argument("--rules", default=str(DEFAULT_RULES), help="选股规则（取维度与权重）")
     pres.add_argument("--db", default=str(DEFAULT_DB), help="快照库路径")
     pres.add_argument("--out", default=str(DEFAULT_OUT), help="输出根目录")

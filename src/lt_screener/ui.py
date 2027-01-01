@@ -285,7 +285,7 @@ def _load_alerts(path: str | Path | None) -> dict[str, Any] | None:
 
 
 def _load_research(plan_path: str | Path | None, dims: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """读 `out/research/样本日计划.json`，并算出四项检验当前的样本门槛状态。"""
+    """读 `out/research/样本日计划.json`，并算出六项检验当前的样本门槛状态。"""
     if not plan_path:
         return None
     p = Path(plan_path)
@@ -361,6 +361,27 @@ def _load_research(plan_path: str | Path | None, dims: list[dict[str, Any]]) -> 
         "≥ 10 个截面日",
         gap10 == 0,
         f"已有 {n} 个快照日，还需 {gap10} 个交易日" if gap10 else "样本门槛已满足，可运行 research 出数",
+    )
+    gate(
+        "tail",
+        "尾部超额（Top-N vs 其余股票）",
+        "≥ 10 个走完窗口的截面日",
+        gap10 == 0,
+        f"已有 {n} 个快照日，还需 {gap10} 个交易日" if gap10 else "样本门槛已满足，可运行 research 出数",
+    )
+    gate(
+        "dsr",
+        "DSR（Deflated Sharpe，多重检验打折）",
+        "≥ 10 个快照日（M = 1 + 随机权重）",
+        gap10 == 0,
+        f"已有 {n} 个快照日，还需 {gap10} 个交易日" if gap10 else "样本门槛已满足，可运行 research 出数",
+    )
+    gate(
+        "pbo",
+        "PBO（CSCV 16 块对称交叉验证）",
+        "≥ 32 个走完窗口的截面日（16 块 × 每块 ≥ 2 期）",
+        n >= 32,
+        f"已有 {n} 个快照日，还需 {32 - n} 个交易日" if n < 32 else "样本门槛已满足，可运行 research 出数",
     )
     gate(
         "kendall",
@@ -1282,7 +1303,7 @@ _TEMPLATE = r"""<!DOCTYPE html>
     root.innerHTML = '<div class="stats">' + stats + '</div>' +
       '<div class="card"><div class="card-head"><h2 class="card-title">抽样进度</h2><span class="card-sub">计划生成于 ' +
       esc(R.generated_at || '—') + '</span></div>' + (hz || '<div class="empty"><b>计划里没有 horizon</b></div>') + '</div>' +
-      '<div class="card"><div class="card-head"><h2 class="card-title">四项检验的样本门槛</h2>' +
+      '<div class="card"><div class="card-head"><h2 class="card-title">六项检验的样本门槛</h2>' +
       '<span class="card-sub">样本不足时拒绝出数，不输出伪数字</span></div>' +
       '<div class="table-wrap"><table><thead><tr><th>检验项</th><th>样本门槛</th><th>状态</th><th>说明</th></tr></thead><tbody>' +
       gates + '</tbody></table></div>' +

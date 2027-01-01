@@ -1,12 +1,17 @@
 """研究检验：四维得分的有效性、参数稳健性、跨期一致性与调仓相位敏感性。
 
-四个检验都吃「多期截面 + 走完窗口的前向收益」：
+六项检验都吃「多期截面 + 走完窗口的前向收益」：
 1. **rank IC**：每日 score 与未来 H 日相对基准超额的 Spearman 相关；对均值做 t 检验
    （标准误按重叠模型的有效样本 `n_eff = n/V` 计算，探索集自动修正、预注册样本日 n_eff≈n），
    并按「同时检验的假设个数」做 Bonferroni 修正（4 个维度 + 综合分 × 2 个 horizon 等）；
 2. **随机参数基线**：对四维权重做指数分布随机采样 N 组，看当前权重选出的组合是否显著优于随机；
-3. **Kendall W**：跨年（期）排名一致性系数（带并列修正）；
-4. **调仓相位敏感性**：把调仓起始日整体平移 0..period−1 个交易日，看超额是否只是相位的运气。
+3. **尾部超额**：每日 Top-N 组合相对「其余股票」的前向超额均值，带 n_eff 修正 t 检验、正天数占比；
+   回答「排名头部有没有实际价值」，补上 IC（全截面线性相关）之外的一层；
+4. **DSR / PBO（多重检验打折）**：DSR = 以「M 次试验的期望最大 Sharpe」为基准的 PSR；
+   PBO 用 CSCV（16 块对称交叉验证）估计「训练最优配置在样本外跑输中位数」的概率。
+   试过的权重方案越多，「最好那组」越可能只是运气；
+5. **Kendall W**：跨年（期）排名一致性系数（带并列修正）；
+6. **调仓相位敏感性**：把调仓起始日整体平移 0..period−1 个交易日，看超额是否只是相位的运气。
 
 样本不足时**全部拒绝出数**（gate），只报告还差什么（需要多少个快照日 / 多少个走完窗口的样本）。
 纯标准库、不联网；编解码与取数在 CLI 层，这里全部是纯函数便于单测。
@@ -16,6 +21,7 @@ from __future__ import annotations
 
 import math
 import random
+from itertools import combinations
 from typing import Any, Callable, Mapping, Sequence
 
 from .sampling import effective_n
@@ -26,6 +32,9 @@ IC_DEFAULTS: dict[str, Any] = {
     "alpha": 0.05,
     "horizons": [20, 60],
 }
+
+EULER_GAMMA = 0.5772156649015329   # Euler–Mascheroni，期望最大 Sharpe 的经典修正
+PBO_BLOCKS = 16                    # CSCV 时间块数（López de Prado 推荐 16，偶数）
 
 
 class ResearchError(ValueError):
@@ -80,6 +89,57 @@ def _chi2_sf(x: float, df: int) -> float:
     k = float(df)
     z = ((x / k) ** (1.0 / 3.0) - (1.0 - 2.0 / (9.0 * k))) / math.sqrt(2.0 / (9.0 * k))
     return _norm_sf(z)
+
+
+def _norm_cdf(z: float) -> float:
+    """标准正态分布函数 Φ(z)。"""
+    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+
+
+def _norm_ppf(p: float) -> float:
+    """标准正态分位点 Φ⁻¹(p)：对 Φ 做二分（纯 stdlib，精度 ~1e-13）。"""
+    if not 0.0 < p < 1.0:
+        raise ResearchError("_norm_ppf: p 必须在 (0, 1) 内")
+    lo, hi = -40.0, 40.0   # Φ(-40)≈7e-350（下溢为 0），Φ(40)≈1
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if _norm_cdf(mid) < p:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-13:
+            break
+    return 0.5 * (lo + hi)
+
+
+def _mean_test(values: Sequence[float], n_eff: float | None = None) -> dict[str, float]:
+    """样本均值的 t 检验摘要（标准误按 n_eff 修正；退化情形返回 t=0, p=1）。
+
+    Args:
+        values: 逐期观测（如每日 Top-N 超额）。
+        n_eff: 有效独立样本数；缺省 None = 名义个数 n，传入值夹在 [1, n]。
+
+    Returns:
+        {"n", "n_eff", "inflation", "mean", "sd", "t", "p", "t_naive", "p_naive"}。
+    """
+    n = len(values)
+    ne = float(n) if n_eff is None else min(float(n), max(1.0, float(n_eff)))
+    mean = sum(values) / n
+    var = sum((x - mean) ** 2 for x in values) / max(1, n - 1)
+    sd = math.sqrt(var)
+    out: dict[str, float] = {
+        "n": float(n), "n_eff": ne, "inflation": (n / ne) if ne > 0 else 1.0, "mean": mean, "sd": sd,
+    }
+    if n < 2 or sd <= 1e-12 * max(1.0, abs(mean)):
+        out.update({"t": 0.0, "p": 1.0, "t_naive": 0.0, "p_naive": 1.0})
+        return out
+    t_naive = mean / (sd / math.sqrt(n))
+    t = mean / (sd / math.sqrt(ne))
+    out.update({
+        "t": t, "p": 2.0 * _norm_sf(abs(t)),
+        "t_naive": t_naive, "p_naive": 2.0 * _norm_sf(abs(t_naive)),
+    })
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +301,63 @@ def _weighted_top_mean(
     return sum(float(fwd[c]) for c, _ in top) / len(top)
 
 
+def trial_matrix(
+    dims_by_date: Mapping[str, Mapping[str, Mapping[str, float]]],
+    fwd_by_date: Mapping[str, Mapping[str, float]],
+    current_weights: Mapping[str, float],
+    *,
+    top_n: int = 30,
+    n_samples: int = 30,
+    seed: int = 42,
+    min_days: int = 5,
+) -> dict[str, Any]:
+    """构造「权重方案 × 逐期 Top-N 前向超额」的试验矩阵（只保留全部方案都有效的日期）。
+
+    方案 0 是当前权重，其余 n_samples 组来自 Exp(1) 归一化的 Dirichlet(1,…,1) 随机权重。
+    这份矩阵同时喂三个检验：随机基线（比较均值）、DSR（比较每期 Sharpe 与试验间方差）、
+    PBO（CSCV 切块看训练最优在样本外是否掉队）。
+
+    Returns:
+        {"gate_ok", "refusal", "days", "dates", "top_n",
+         "trials": [{"name", "weights", "series"}]}；series 与 dates 等长且全部非空。
+    """
+    dim_names = list(current_weights)
+    dates_all = [d for d in sorted(dims_by_date) if d in fwd_by_date and dims_by_date[d]]
+    base: dict[str, Any] = {
+        "gate_ok": False, "refusal": None, "days": len(dates_all), "dates": [], "top_n": int(top_n), "trials": [],
+    }
+    if len(dates_all) < int(min_days):
+        base["refusal"] = (
+            f"截面天数 {len(dates_all)} < 门槛 {int(min_days)}，随机基线需要至少 {int(min_days)} 个快照日"
+        )
+        return base
+
+    rng = random.Random(int(seed))
+    plans: list[tuple[str, dict[str, float]]] = [("current", {d: float(current_weights[d]) for d in dim_names})]
+    for i in range(int(n_samples)):
+        raw = {d: rng.expovariate(1.0) for d in dim_names}
+        total = sum(raw.values()) or 1.0
+        plans.append((f"random_{i:02d}", {d: raw[d] / total for d in dim_names}))
+
+    series: list[list[float | None]] = []
+    for _, w in plans:
+        series.append([_weighted_top_mean(dims_by_date[d], w, fwd_by_date[d], top_n) for d in dates_all])
+    keep = [i for i in range(len(dates_all)) if all(s[i] is not None for s in series)]
+    if len(keep) < int(min_days):
+        base["refusal"] = f"有效截面 {len(keep)} < 门槛 {int(min_days)}（有效票数不足的日期被跳过）"
+        return base
+    base.update({
+        "gate_ok": True,
+        "days": len(keep),
+        "dates": [dates_all[i] for i in keep],
+        "trials": [
+            {"name": name, "weights": w, "series": [float(series[k][i]) for i in keep]}
+            for k, (name, w) in enumerate(plans)
+        ],
+    })
+    return base
+
+
 def random_weight_baseline(
     dims_by_date: Mapping[str, Mapping[str, Mapping[str, float]]],
     fwd_by_date: Mapping[str, Mapping[str, float]],
@@ -266,42 +383,22 @@ def random_weight_baseline(
         {"gate_ok", "refusal", "days", "current", "baseline_mean", "baseline_median",
          "baseline_p90", "p_value", "n_samples"}
     """
-    dates = [d for d in sorted(dims_by_date) if d in fwd_by_date and dims_by_date[d]]
-    dim_names = list(current_weights)
+    tm = trial_matrix(
+        dims_by_date, fwd_by_date, current_weights,
+        top_n=top_n, n_samples=n_samples, seed=seed, min_days=min_days,
+    )
     base: dict[str, Any] = {
-        "gate_ok": False,
-        "refusal": None,
-        "days": len(dates),
-        "n_samples": int(n_samples),
-        "top_n": int(top_n),
+        "gate_ok": False, "refusal": tm["refusal"], "days": tm["days"],
+        "n_samples": int(n_samples), "top_n": int(top_n),
     }
-    if len(dates) < int(min_days):
-        base["refusal"] = f"截面天数 {len(dates)} < 门槛 {int(min_days)}，随机基线需要至少 {int(min_days)} 个快照日"
+    if not tm["gate_ok"]:
         return base
 
-    def _series(weights: Mapping[str, float]) -> list[float]:
-        vals: list[float] = []
-        for d in dates:
-            m = _weighted_top_mean(dims_by_date[d], weights, fwd_by_date[d], top_n)
-            if m is not None:
-                vals.append(m)
-        return vals
+    def _mean(xs: Sequence[float]) -> float:
+        return sum(xs) / len(xs)
 
-    cur_vals = _series(current_weights)
-    if len(cur_vals) < int(min_days):
-        base["refusal"] = f"有效截面 {len(cur_vals)} < 门槛 {int(min_days)}（有效票数不足的日期被跳过）"
-        return base
-    cur = sum(cur_vals) / len(cur_vals)
-
-    rng = random.Random(int(seed))
-    samples: list[float] = []
-    for _ in range(int(n_samples)):
-        raw = {d: rng.expovariate(1.0) for d in dim_names}
-        s = sum(raw.values()) or 1.0
-        w = {d: v / s for d, v in raw.items()}
-        vals = _series(w)
-        if vals:
-            samples.append(sum(vals) / len(vals))
+    cur = _mean(tm["trials"][0]["series"])
+    samples = [_mean(t["series"]) for t in tm["trials"][1:]]
     if not samples:
         base["refusal"] = "随机权重没有产生有效组合"
         return base
@@ -310,6 +407,7 @@ def random_weight_baseline(
     base.update(
         {
             "gate_ok": True,
+            "refusal": None,
             "current": round(cur, 5),
             "baseline_mean": round(sum(ns) / len(ns), 5),
             "baseline_median": round(ns[len(ns) // 2], 5),
@@ -318,6 +416,359 @@ def random_weight_baseline(
         }
     )
     return base
+
+
+# ---------------------------------------------------------------------------
+# 2b) 尾部超额：Top-N 组合 vs 其余股票
+# ---------------------------------------------------------------------------
+def tail_excess_series(
+    scores_by_date: Mapping[str, Mapping[str, float]],
+    fwd_by_date: Mapping[str, Mapping[str, float]],
+    *,
+    top_n: int = 30,
+) -> list[dict[str, Any]]:
+    """逐期 Top-N 组合与「其余股票」的前向超额均值（有效票数不足 top_n 的日期跳过）。"""
+    n_top = int(top_n)
+    out: list[dict[str, Any]] = []
+    for d in sorted(scores_by_date):
+        sc = scores_by_date[d]
+        fw = fwd_by_date.get(d) or {}
+        common = [c for c in sc if sc[c] is not None and c in fw and fw[c] is not None]
+        if len(common) < n_top:
+            continue
+        common.sort(key=lambda c: (-float(sc[c]), c))
+        top = common[:n_top]
+        rest = common[n_top:]
+        top_mean = sum(float(fw[c]) for c in top) / len(top)
+        rest_mean = (sum(float(fw[c]) for c in rest) / len(rest)) if rest else None
+        out.append(
+            {
+                "date": d,
+                "top": top_mean,
+                "rest": rest_mean,
+                "spread": (top_mean - rest_mean) if rest_mean is not None else None,
+                "n": len(common),
+            }
+        )
+    return out
+
+
+def tail_excess(
+    scores_by_date: Mapping[str, Mapping[str, float]],
+    fwd_by_date: Mapping[str, Mapping[str, float]],
+    *,
+    top_n: int = 30,
+    horizon: int = 20,
+    n_eff: float | None = None,
+    min_days: int = 10,
+    alpha: float = 0.05,
+    n_trials: int = 1,
+) -> dict[str, Any]:
+    """尾部超额检验：综合分 Top-N 组合的前向超额是否显著为正、是否跑赢其余股票。
+
+    读法与 IC 互补：IC 看全截面单调性，尾部超额只看真的会买入的头部；排名区分度低时
+    可能出现「IC 不显著但 Top-N 显著」或相反。t 检验同样按重叠模型的有效样本 n_eff 修正。
+
+    Args:
+        scores_by_date: {日期: {code: 综合分}}。
+        fwd_by_date: {日期: {code: 未来 H 日超额}}（须是走完窗口的样本，forward_excess 已剔除未走完的）。
+        top_n: 组合只数。
+        horizon: 前向窗口（只用于报告标注）。
+        n_eff: 有效样本数；缺省按名义天数 n。
+        min_days: 最少有效截面数，不足拒绝出数。
+        alpha / n_trials: 显著性水平与同时检验数（门槛 alpha / n_trials）。
+
+    Returns:
+        {"gate_ok", "refusal", "horizon", "top_n", "days", "n_eff", "inflation",
+         "top_mean", "top_sd", "rest_mean", "spread_mean", "t", "p", "t_naive", "p_naive",
+         "spread_t", "spread_p", "positive_days", "positive_ratio", "best", "worst", "median",
+         "significant", "series": [{"date", "top", "spread"}]}
+    """
+    series = tail_excess_series(scores_by_date, fwd_by_date, top_n=top_n)
+    days = len(series)
+    base: dict[str, Any] = {
+        "gate_ok": False, "refusal": None, "horizon": int(horizon), "top_n": int(top_n),
+        "days": days, "n_trials": int(n_trials),
+        "alpha": float(alpha), "alpha_bonferroni": float(alpha) / max(1, int(n_trials)),
+    }
+    if days < int(min_days):
+        base["refusal"] = (
+            f"走完 {int(horizon)} 日前向窗口的截面 {days} 个 < 门槛 {int(min_days)}"
+            f"（至少还需 {int(min_days) - days} 个）"
+        )
+        return base
+    tops = [s["top"] for s in series]
+    rest_vals = [s["rest"] for s in series if s["rest"] is not None]
+    spreads = [s["spread"] for s in series if s["spread"] is not None]
+    ts = _mean_test(tops, n_eff)
+    sp = _mean_test(spreads, n_eff) if len(spreads) >= int(min_days) else None
+    base.update(
+        {
+            "gate_ok": True,
+            "n_eff": round(ts["n_eff"], 2),
+            "inflation": round(ts["inflation"], 2),
+            "top_mean": round(ts["mean"], 5),
+            "top_sd": round(ts["sd"], 5),
+            "rest_mean": round(sum(rest_vals) / len(rest_vals), 5) if rest_vals else None,
+            "spread_mean": round(sp["mean"], 5) if sp else None,
+            "t": round(ts["t"], 3),
+            "p": round(ts["p"], 5),
+            "t_naive": round(ts["t_naive"], 3),
+            "p_naive": round(ts["p_naive"], 5),
+            "spread_t": round(sp["t"], 3) if sp else None,
+            "spread_p": round(sp["p"], 5) if sp else None,
+            "positive_days": sum(1 for x in tops if x > 0),
+            "positive_ratio": round(sum(1 for x in tops if x > 0) / days, 3),
+            "best": round(max(tops), 5),
+            "worst": round(min(tops), 5),
+            "median": round(sorted(tops)[days // 2], 5),
+            "significant": bool(ts["p"] < float(alpha) / max(1, int(n_trials))),
+            "series": [
+                {
+                    "date": s["date"],
+                    "top": round(s["top"], 5),
+                    "spread": None if s["spread"] is None else round(s["spread"], 5),
+                }
+                for s in series
+            ],
+        }
+    )
+    return base
+
+
+# ---------------------------------------------------------------------------
+# 2c) 多重检验：DSR（Deflated Sharpe Ratio）与 PBO（CSCV）
+# ---------------------------------------------------------------------------
+def _series_stats(values: Sequence[float]) -> dict[str, float]:
+    """收益序列的均值 / 样本标准差 / 每期 Sharpe / 偏度 / 超额峰度（三、四阶用总体矩）。"""
+    n = len(values)
+    if n < 2:
+        return {"n": float(n), "mean": 0.0, "sd": 0.0, "sharpe": 0.0, "skew": 0.0, "kurt": 0.0}
+    mean = sum(values) / n
+    m2 = sum((x - mean) ** 2 for x in values) / n
+    sd = math.sqrt(sum((x - mean) ** 2 for x in values) / (n - 1))
+    if sd <= 0 or m2 <= 0:
+        return {"n": float(n), "mean": mean, "sd": sd, "sharpe": 0.0, "skew": 0.0, "kurt": 0.0}
+    skew = (sum((x - mean) ** 3 for x in values) / n) / (m2 ** 1.5)
+    kurt = (sum((x - mean) ** 4 for x in values) / n) / (m2 ** 2) - 3.0
+    return {"n": float(n), "mean": mean, "sd": sd, "sharpe": mean / sd, "skew": skew, "kurt": kurt}
+
+
+def expected_max_sharpe(n_trials: int, sr_var: float) -> float:
+    """M 次独立试验下「最大 Sharpe」的期望（Bailey & López de Prado 2014）。
+
+    E[max SR] ≈ sqrt(Var(SR)) · ((1−γ)·Φ⁻¹(1−1/M) + γ·Φ⁻¹(1−1/(M·e)))，γ 为 Euler–Mascheroni。
+    """
+    m = int(n_trials)
+    if m < 2 or sr_var <= 0:
+        return 0.0
+    z1 = _norm_ppf(1.0 - 1.0 / m)
+    z2 = _norm_ppf(1.0 - 1.0 / (m * math.e))
+    return math.sqrt(float(sr_var)) * ((1.0 - EULER_GAMMA) * z1 + EULER_GAMMA * z2)
+
+
+def deflated_sharpe(
+    returns: Sequence[float],
+    trial_sharpes: Sequence[float],
+    *,
+    n_obs: float | None = None,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """DSR：把「本次试出来的 Sharpe」放到「M 次试验的期望最大 Sharpe」基准上重算 PSR。
+
+    DSR = Φ( (SR − SR*)·√(n_obs−1) / √(1 − γ3·SR + (γ4−1)/4·SR²) )，
+    其中 γ3 为偏度、γ4 为原始峰度（= 超额峰度 + 3），所以 (γ4−1)/4 = (超额峰度 + 2)/4。
+    SR / SR* 均为「每期」口径（不年化，与序列频率一致）。n_obs 可传 n_eff 做重叠修正。
+
+    Args:
+        returns: 当前方案的逐期收益（如每日 Top-N 超额）。
+        trial_sharpes: 全部试验（含当前）的每期 Sharpe 列表，用于估计 SR* 与试验间方差。
+        n_obs: 观测数；缺省 len(returns)。可传 n_eff（会被夹在 [3, len(returns)]）。
+        alpha: 判显著的显著性水平（DSR ≥ 1−alpha）。
+
+    Returns:
+        {"gate_ok", "refusal", "dsr", "sr", "sr0", "sr_var", "n_trials", "n_obs", "skew", "kurt",
+         "threshold", "significant"}
+    """
+    base: dict[str, Any] = {
+        "gate_ok": False, "refusal": None, "n_trials": len(trial_sharpes), "threshold": round(1.0 - float(alpha), 4),
+    }
+    n = len(returns)
+    if n < 4:
+        base["refusal"] = f"收益序列只有 {n} 期，DSR 至少需要 4 期"
+        return base
+    srs = [float(x) for x in trial_sharpes if x is not None and math.isfinite(float(x))]
+    if len(srs) < 2:
+        base["refusal"] = f"试验数 {len(srs)} < 2，无法估计期望最大 Sharpe（DSR 无定义）"
+        return base
+    ne = float(n) if n_obs is None else min(float(n), max(3.0, float(n_obs)))
+    st = _series_stats(returns)
+    sr = st["sharpe"]
+    m = len(srs)
+    sr_var = sum((x - sum(srs) / m) ** 2 for x in srs) / (m - 1)
+    sr0 = expected_max_sharpe(m, sr_var)
+    denom = 1.0 - st["skew"] * sr + (st["kurt"] + 2.0) / 4.0 * sr * sr
+    if denom <= 0:
+        base.update({
+            "dsr": None, "sr": round(sr, 4), "sr0": round(sr0, 4), "sr_var": round(sr_var, 6),
+            "n_obs": round(ne, 2), "skew": round(st["skew"], 3), "kurt": round(st["kurt"], 3),
+            "significant": False,
+            "refusal": "方差项 1 − γ3·SR + (γ4−1)/4·SR² ≤ 0（偏度/峰度极端），DSR 无定义",
+        })
+        return base
+    z = (sr - sr0) * math.sqrt(ne - 1.0) / math.sqrt(denom)
+    dsr = _norm_cdf(z)
+    base.update(
+        {
+            "gate_ok": True,
+            "dsr": round(dsr, 4),
+            "sr": round(sr, 4),
+            "sr0": round(sr0, 4),
+            "sr_var": round(sr_var, 6),
+            "n_obs": round(ne, 2),
+            "skew": round(st["skew"], 3),
+            "kurt": round(st["kurt"], 3),
+            "significant": bool(dsr >= 1.0 - float(alpha)),
+        }
+    )
+    return base
+
+
+def pbo_cscv(
+    matrix: Sequence[Sequence[float]],
+    *,
+    blocks: int = PBO_BLOCKS,
+    max_combos: int = 20000,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """PBO（Probability of Backtest Overfitting）的 CSCV 实现。
+
+    矩阵行 = 期，列 = 试验（配置）。把时间轴切成 S 个等长块，枚举全部 C(S, S/2) 种
+    「一半块做训练 / 另一半做测试」的对称划分：
+      - 训练集每期 Sharpe 最高的配置 j*；
+      - 看 j* 在测试集的 Sharpe 排名 ω = rank/(N+1)（1 最好），logit λ = ln(ω/(1−ω))；
+      - λ ≤ 0 表示训练赢家在样本外掉到中位数以下 → 记为过拟合。
+    PBO = 过拟合划分占比。>0.5 说明「挑最好那组」这个动作本身就是在拟合噪声。
+    绩效口径为每期 Sharpe（块内均值/样本标准差），用块级 sum/sumsq 拼出精确值，避免逐次遍历原始序列。
+
+    Args:
+        matrix: T×N 收益矩阵（行对齐同一组日期，列是各试验）。
+        blocks: 时间块数 S（偶数，≥2）；默认 16。
+        max_combos: 组合数上限，超过时用 seed 均匀抽样（C(16,8)=12870 < 默认上限，即全枚举）。
+        seed: 抽样种子（仅当组合数超上限时生效）。
+
+    Returns:
+        {"gate_ok", "refusal", "blocks", "block_len", "periods", "n_trials", "n_combos",
+         "pbo", "median_logit", "is_sharpe_best", "oos_sharpe_best", "overfit", "metric"}
+    """
+    t_len = len(matrix)
+    n_trials = len(matrix[0]) if t_len else 0
+    s = int(blocks)
+    base: dict[str, Any] = {
+        "gate_ok": False, "refusal": None, "blocks": s, "n_trials": n_trials,
+        "metric": "per-period Sharpe", "overfit": False,
+    }
+    if s < 2 or s % 2 != 0:
+        raise ResearchError("pbo_cscv: blocks 必须是 ≥2 的偶数")
+    if n_trials < 2:
+        base["refusal"] = f"试验数 {n_trials} < 2，PBO 无意义"
+        return base
+    if any(len(row) != n_trials for row in matrix):
+        raise ResearchError("pbo_cscv: 收益矩阵每行列数必须一致")
+    usable = (t_len // s) * s
+    if usable < 2 * s:
+        base["refusal"] = f"期数 {t_len} 不足：{s} 块每块至少 2 期需要 {2 * s} 期"
+        return base
+    block_len = usable // s
+    # 只用前 usable 期，丢弃尾部余数，保证块等长
+    rows = matrix[:usable]
+    # 每块的 sum / sumsq：bs[b][j] / bq[b][j]
+    bs = [[0.0] * n_trials for _ in range(s)]
+    bq = [[0.0] * n_trials for _ in range(s)]
+    for i, row in enumerate(rows):
+        b = i // block_len
+        for j, v in enumerate(row):
+            x = float(v)
+            bs[b][j] += x
+            bq[b][j] += x * x
+    tot_s = [sum(bs[b][j] for b in range(s)) for j in range(n_trials)]
+    tot_q = [sum(bq[b][j] for b in range(s)) for j in range(n_trials)]
+    half = s // 2
+    total_combos = math.comb(s, half)
+    combo_iter: Any = combinations(range(s), half)
+    if total_combos > int(max_combos):
+        rng = random.Random(int(seed))
+        picked = sorted(rng.sample(range(total_combos), int(max_combos)))
+        # 第 k 个组合的惰性取法：直接重放 combinations 太慢，这里按需生成到最大下标
+        want = set(picked)
+        got: list[tuple[int, ...]] = []
+        for idx, c in enumerate(combinations(range(s), half)):
+            if idx in want:
+                got.append(c)
+                if len(got) == len(want):
+                    break
+        combo_iter = iter(got)
+
+    n_combos = 0
+    overfit = 0
+    logits: list[float] = []
+    is_best_sum = 0.0
+    oos_best_sum = 0.0
+    n_is = half * block_len
+    n_oos = s * block_len - n_is
+
+    def _sharpe(s_sum: float, s_sq: float, n: int) -> float:
+        if n < 2:
+            return 0.0
+        var = (s_sq - s_sum * s_sum / n) / (n - 1)
+        if var <= 0:
+            return 0.0
+        return (s_sum / n) / math.sqrt(var)
+
+    for combo in combo_iter:
+        in_set = set(combo)
+        is_sr: list[float] = []
+        oos_sr: list[float] = []
+        for j in range(n_trials):
+            si = sum(bs[b][j] for b in combo)
+            qi = sum(bq[b][j] for b in combo)
+            is_sr.append(_sharpe(si, qi, n_is))
+            oos_sr.append(_sharpe(tot_s[j] - si, tot_q[j] - qi, n_oos))
+        best = max(range(n_trials), key=lambda j: is_sr[j])
+        b_oos = oos_sr[best]
+        less = sum(1 for v in oos_sr if v < b_oos)
+        eq = sum(1 for v in oos_sr if v == b_oos)
+        rank = 1.0 + less + 0.5 * eq       # 1 = 最差，N = 最好（并列取平均）
+        omega = rank / (n_trials + 1.0)
+        lam = math.log(omega / (1.0 - omega))
+        logits.append(lam)
+        if lam <= 0:
+            overfit += 1
+        is_best_sum += is_sr[best]
+        oos_best_sum += b_oos
+        n_combos += 1
+
+    if n_combos == 0:
+        base["refusal"] = "没有可枚举的划分"
+        return base
+    logits.sort()
+    pbo = overfit / n_combos
+    base.update(
+        {
+            "gate_ok": True,
+            "refusal": None,
+            "block_len": block_len,
+            "periods": usable,
+            "n_combos": n_combos,
+            "pbo": round(pbo, 4),
+            "median_logit": round(logits[len(logits) // 2], 3),
+            "is_sharpe_best": round(is_best_sum / n_combos, 4),
+            "oos_sharpe_best": round(oos_best_sum / n_combos, 4),
+            "overfit": bool(pbo > 0.5),
+        }
+    )
+    return base
+
 
 
 # ---------------------------------------------------------------------------
@@ -534,7 +985,7 @@ def evaluate_all(
     dates_by_horizon: Mapping[int, Sequence[str]] | None = None,
     trade_index: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
-    """一次算完四项检验；任意一项样本不足时该项 gate 拒绝（不拖累其它项）。
+    """一次算完六项检验；任意一项样本不足时该项 gate 拒绝（不拖累其它项）。
 
     Args:
         dates_by_horizon: 可选的逐 horizon 抽样日期集合（来自 sampling 方案的 S20/S60）。
@@ -554,7 +1005,8 @@ def evaluate_all(
             各检验的参数（见对应函数）。
 
     Returns:
-        可直接交给 render_research_report 的 payload。
+        可直接交给 render_research_report 的 payload；除原有 ic / random_weights / kendall_w / phase
+        外，新增 tail_excess（尾部超额，用第一个 horizon）、dsr 与 pbo（多重检验，同 horizon）。
     """
     lab = dict(labels or {})
     dates = sorted(scores_by_date)
@@ -572,13 +1024,16 @@ def evaluate_all(
     n_trials = (len(dim_names) + 1) * len(h_list)
     idx_map = {str(k): int(v) for k, v in trade_index.items()} if trade_index else {}
 
-    def _effective_n_for(ser: Sequence[Mapping[str, Any]], h: int) -> float:
-        """序列日期的有效样本数：有真实交易日历用真实间隔，否则按序列内相邻日近似。"""
-        ds = [str(x["date"]) for x in ser]
+    def _eff_n(ds: Sequence[str], h: int) -> float:
+        """日期序列的有效样本数：有真实交易日历用真实间隔，否则按序列内相邻日近似。"""
         if len(ds) < 2:
             return float(len(ds))
         idx = idx_map if (idx_map and all(d in idx_map for d in ds)) else {d: i for i, d in enumerate(sorted(ds))}
-        return float(effective_n(ds, h, idx)["n_eff"])
+        return float(effective_n(list(ds), int(h), idx)["n_eff"])
+
+    def _effective_n_for(ser: Sequence[Mapping[str, Any]], h: int) -> float:
+        """IC 序列日期的有效样本数（委托 _eff_n）。"""
+        return _eff_n([str(x["date"]) for x in ser], h)
 
     # 1) rank IC
     allowed: dict[int, set[str]] = {}
@@ -632,6 +1087,37 @@ def evaluate_all(
     )
     rw["horizon"] = h0
 
+    # 2b) 尾部超额 + 2c) 多重检验（DSR / PBO）：共用同一份「权重 × 逐期 Top-N 超额」试验矩阵
+    fwd0 = fwd_by_horizon.get(h0) or {}
+    tail_dates = [s["date"] for s in tail_excess_series(scores_by_date, fwd0, top_n=top_n)]
+    te = tail_excess(
+        scores_by_date,
+        fwd0,
+        top_n=top_n,
+        horizon=h0,
+        n_eff=_eff_n(tail_dates, h0) if tail_dates else None,
+        min_days=int(min_days),
+        alpha=float(alpha),
+        n_trials=n_trials,
+    )
+    te["label"] = "综合分"
+    tm = trial_matrix(
+        dims_by_date, fwd0, current_weights,
+        top_n=top_n, n_samples=n_samples, seed=seed, min_days=int(min_days),
+    )
+    if tm["gate_ok"]:
+        day_list = tm["dates"]
+        ne0 = _eff_n(day_list, h0)
+        trial_srs = [_series_stats(t["series"])["sharpe"] for t in tm["trials"]]
+        dsr = deflated_sharpe(tm["trials"][0]["series"], trial_srs, n_obs=ne0, alpha=float(alpha))
+        mat = [[t["series"][i] for t in tm["trials"]] for i in range(len(day_list))]
+        pbo = pbo_cscv(mat, blocks=PBO_BLOCKS)
+    else:
+        dsr = {"gate_ok": False, "refusal": tm.get("refusal") or "试验矩阵不可用"}
+        pbo = {"gate_ok": False, "refusal": tm.get("refusal") or "试验矩阵不可用"}
+    dsr["horizon"] = h0
+    pbo["horizon"] = h0
+
     # 3) Kendall W：每年取该年最后一个快照的排名
     last_by_year: dict[str, str] = {}
     for d in dates:
@@ -664,6 +1150,9 @@ def evaluate_all(
         "inventory": inv,
         "ic": ic,
         "random_weights": rw,
+        "tail_excess": te,
+        "dsr": dsr,
+        "pbo": pbo,
         "kendall_w": kw,
         "phase": ph,
     }
@@ -751,8 +1240,56 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
         a(f"- 判断：{'当前权重**未**显著优于随机权重（p ≥ 0.05）' if rw['p_value'] >= 0.05 else '当前权重优于随机权重（p < 0.05），但需结合样本期与多重检验解读'}")
     a("")
 
+    te = payload.get("tail_excess") or {}
+    a("## 三、尾部超额（Top-N 组合 vs 其余股票）")
+    a("")
+    if not te.get("gate_ok"):
+        a(f"> ⛔ 拒绝出数：{te.get('refusal') or '样本不足'}")
+    else:
+        a(f"- 口径：{te.get('label', '综合分')} Top{te['top_n']} 等权，{te['horizon']} 日前向超额"
+          f"（T+1 开盘入场，走完窗口才计入）；有效截面 {te['days']} 个，n_eff {te.get('n_eff', te['days'])}"
+          f"（V {te.get('inflation', 1.0)}）；显著性门槛 alpha/m = {te.get('alpha_bonferroni', 0.05 / max(1, te.get('n_trials', 1))):.4f}")
+        a(f"- Top-N 平均超额 **{_pct(te['top_mean'])}**（逐期标准差 {_pct(te.get('top_sd'))}）"
+          + (f" · 其余股票 {_pct(te['rest_mean'])} · 头部−其余 {_pct(te['spread_mean'])}" if te.get("rest_mean") is not None else ""))
+        a(f"- t = {te['t']:+.2f}（p = {te['p']:.4f}）；未修正 t_naive = {te.get('t_naive', te['t']):+.2f}"
+          f"（p = {te.get('p_naive', te['p']):.4f}）" +
+          (f"；spread t = {te['spread_t']:+.2f}（p = {te['spread_p']:.4f}）" if te.get("spread_t") is not None else ""))
+        a(f"- 正超额天数 {te['positive_days']}/{te['days']}（{te['positive_ratio']:.1%}）；最好 {_pct(te['best'])}"
+          f" · 中位 {_pct(te['median'])} · 最差 {_pct(te['worst'])}")
+        a(f"- 判断：{'头部超额过多重检验门槛' if te.get('significant') else '头部超额**未**过门槛（不能宣称排名头部有超额）'}")
+    a("")
+
+    dsr = payload.get("dsr") or {}
+    pbo = payload.get("pbo") or {}
+    a("## 四、多重检验：DSR 与 PBO（CSCV）")
+    a("")
+    a("### DSR（Deflated Sharpe Ratio）")
+    a("")
+    if not dsr.get("gate_ok"):
+        a(f"> ⛔ 拒绝出数：{dsr.get('refusal') or '样本不足'}")
+    else:
+        a(f"- 当前权重 Top-N 每期 Sharpe = {dsr['sr']:+.4f}；试验数 M = {dsr['n_trials']}（当前 + 随机权重），"
+          f"试验间 SR 方差 {dsr['sr_var']:.6f}")
+        a(f"- 多重检验下的期望最大 Sharpe 基准 SR* = {dsr['sr0']:+.4f}")
+        a(f"- **DSR = {dsr['dsr']:.4f}**（门槛 {dsr['threshold']}；偏度 {dsr['skew']:+.3f} · 超额峰度 {dsr['kurt']:+.3f}；"
+          f"有效观测 n_obs = {dsr['n_obs']}）")
+        a(f"- 判断：{'DSR ≥ 门槛：Sharpe 在多重检验打折后仍站得住' if dsr.get('significant') else 'DSR < 门槛：该 Sharpe 无法与「试了很多组找最好」的噪声区分'}")
+    a("")
+    a("### PBO（Probability of Backtest Overfitting）")
+    a("")
+    if not pbo.get("gate_ok"):
+        a(f"> ⛔ 拒绝出数：{pbo.get('refusal') or '样本不足'}")
+    else:
+        a(f"- 收益矩阵 {pbo['periods']} 期 × {pbo['n_trials']} 试验，CSCV 切 {pbo['blocks']} 块（每块 {pbo['block_len']} 期），"
+          f"枚举/抽样 {pbo['n_combos']} 种训练/测试对拼")
+        a(f"- **PBO = {pbo['pbo']:.4f}**（训练最优在测试集落到中位数以下的比例）；中位 logit = {pbo['median_logit']:+.3f}")
+        a(f"- 训练最优组合的 Sharpe：训练集 {pbo['is_sharpe_best']:+.4f} → 测试集 {pbo['oos_sharpe_best']:+.4f}"
+          f"（衰减 {pbo['is_sharpe_best'] - pbo['oos_sharpe_best']:+.4f}）")
+        a(f"- 判断：{'PBO > 0.5：「挑最好那组权重」这个动作本身就是在拟合噪声' if pbo.get('overfit') else 'PBO ≤ 0.5：未见过拟合证据（样本仍少，只作参考）'}")
+    a("")
+
     kw = payload.get("kendall_w") or {}
-    a("## 三、Kendall W 跨期排名一致性")
+    a("## 五、Kendall W 跨期排名一致性")
     a("")
     if not kw.get("gate_ok"):
         a(f"> ⛔ 拒绝出数：{kw.get('refusal') or '样本不足'}")
@@ -762,7 +1299,7 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
     a("")
 
     ph = payload.get("phase") or {}
-    a("## 四、调仓相位敏感性")
+    a("## 六、调仓相位敏感性")
     a("")
     if not ph.get("gate_ok"):
         a(f"> ⛔ 拒绝出数：{ph.get('refusal') or '样本不足'}")
@@ -784,6 +1321,11 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
       "预注册样本日（S20/S60）非重叠 → n_eff≈n；探索集（全部快照日）高度重叠 → t 与 p 按 n_eff 显著收缩，只作方向性监控。")
     a("- Bonferroni 把显著性门槛收紧到 alpha / m，m 为同一批检验的假设个数；修正后不显著就不能宣称有效。")
     a("- 随机权重基线按 Exp(1) 归一化成 Dirichlet(1,…,1)；p 值含 +1 平滑，样本组数少时只能看趋势。")
+    a("- 尾部超额：Top-N 与其余股票的 H 日前向超额均值之差；t 同样按 n_eff 修正，显著性门槛沿用 alpha/m。")
+    a("- DSR：以全部试验（当前权重 + 随机权重）的 SR 方差估计期望最大 Sharpe 基准 SR*，"
+      "再按偏度/峰度修正算 PSR；SR 为每期口径、n_obs 可传 n_eff。DSR ≥ 1−alpha（0.95）才算过门槛。")
+    a("- PBO：CSCV 把时间轴切成偶数块、枚举对称的训练/测试对拼；训练集最优配置在测试集落到中位数以下的"
+      "比例即 PBO，>0.5 视为过拟合证据。块数固定 16，期数不足一次拒绝出数。")
     a("- Kendall W 对未排到的对象给中间平均名次；p 用 Wilson–Hilferty 近似。")
     a("- 调仓相位敏感性：把调仓起始点平移 0..period−1 个交易日重算；相位间极差大说明结果对起始日敏感。")
     a("- **样本不足时一律拒绝出数**；本报告不是收益预测，不构成投资建议。")

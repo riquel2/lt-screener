@@ -650,5 +650,150 @@ class TestCliRebalance(unittest.TestCase):
             self.assertFalse((t / "paper.db").exists())  # 门禁在打开账本之前就拦下了
 
 
+class TestFillQuality(unittest.TestCase):
+    """A3 成交质量：滑点（成交价 vs 参考价）、隔夜跳空（信号日收盘 → 参考价）、费用与按日汇总。"""
+
+    CFG_SLIP = {**CFG, "slippage": 0.001}
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.conn = paper.connect(Path(self.tmp.name) / "paper.db")
+        paper.init_account(self.conn, 1_000_000, "2026-12-25")
+
+    def tearDown(self) -> None:
+        self.conn.close()
+
+    def test_slippage_gap_and_fee_by_side_and_date(self) -> None:
+        # 第 1 天：信号日 12-25 收盘 9.8，调仓日 12-28 开盘 10.0（跳空 +2.04%）→ 买入滑点 +10bp
+        rows1 = [_row("600001", "甲", 10.5, pct=5.0, open=10.0, prev_close=10.0)]
+        s1 = paper.rebalance(
+            self.conn, _result([_cand("600001", "甲")]), rows1, "2026-12-28", self.CFG_SLIP,
+            signal_date="2026-12-25", signal_closes={"600001": 9.8},
+        )
+        t1 = self.conn.execute("SELECT * FROM trades WHERE date='2026-12-28'").fetchone()
+        self.assertAlmostEqual(t1["ref_price"], 10.0, places=4)      # 滑点前参考价 = 开盘价
+        self.assertAlmostEqual(t1["price"], 10.01, places=2)         # 10.0 × 1.001
+        self.assertAlmostEqual(t1["signal_close"], 9.8, places=4)
+        self.assertEqual(t1["basis"], "open")
+
+        q1 = paper.fill_quality(self.conn)
+        self.assertEqual(q1["trades"], 1)
+        self.assertEqual(q1["dated"], 1)
+        self.assertEqual(q1["gapped"], 1)
+        self.assertEqual(q1["buy_count"], 1)
+        self.assertEqual(q1["sell_count"], 0)
+        self.assertAlmostEqual(q1["slip_bps"], 10.0, places=1)
+        self.assertAlmostEqual(q1["gap_bps"], (10.0 / 9.8 - 1.0) * 10000, places=1)
+        self.assertAlmostEqual(q1["slip_cost"], t1["qty"] * (10.01 - 10.0), places=2)
+        self.assertGreater(q1["gap_cost"], 0.0)                       # 高开买入 = 成本
+        self.assertAlmostEqual(q1["fee_bps"], t1["fee"] / t1["amount"] * 10000, places=2)
+        self.assertAlmostEqual(
+            q1["friction_total"], round(q1["fees"] + q1["slip_cost"] + q1["gap_cost"], 2), places=2
+        )
+
+        # 第 2 天：高开卖出（信号日收 10.5 → 开盘 11.0），卖出滑点是 0.1% 成本、跳空高开是收益（负成本）
+        rows2 = [_row("600001", "甲", 11.0, pct=4.0, open=11.0, prev_close=10.5)]
+        paper.rebalance(
+            self.conn, _result([]), rows2, "2026-12-29", self.CFG_SLIP,
+            risk_codes=["600001"], signal_date="2026-12-28", signal_closes={"600001": 10.5},
+        )
+        t2 = self.conn.execute("SELECT * FROM trades WHERE date='2026-12-29'").fetchone()
+        self.assertEqual(t2["side"], "sell")
+        self.assertAlmostEqual(t2["price"], 10.99, places=2)          # 11.0 × 0.999
+        self.assertAlmostEqual(t2["ref_price"], 11.0, places=4)
+
+        q2 = paper.fill_quality(self.conn)
+        self.assertEqual(q2["trades"], 2)
+        self.assertEqual(q2["dated"], 2)
+        self.assertEqual(q2["gapped"], 2)
+        self.assertEqual([r["date"] for r in q2["by_date"]], ["2026-12-28", "2026-12-29"])
+        self.assertEqual(q2["by_date"][0]["trades"], 1)
+        self.assertEqual(q2["by_date"][1]["sells"], 1)
+        self.assertAlmostEqual(q2["by_date"][1]["slip_bps"], (10.99 / 11.0 - 1.0) * -1 * 10000, places=2)
+        self.assertAlmostEqual(q2["by_date"][1]["gap_bps"], (11.0 / 10.5 - 1.0) * -1 * 10000, places=1)
+        self.assertLess(q2["by_date"][1]["gap_cost"], 0.0)            # 卖在高开 = 收益
+        # 跨日加权（按成交额）：两笔滑点都在 9~10.5bp 之间
+        self.assertGreater(q2["slip_bps"], 9.0)
+        self.assertLess(q2["slip_bps"], 10.5)
+        md = paper.render_fill_quality(q2)
+        self.assertIn("# 成交质量", md)
+        self.assertIn("按日汇总", md)
+        self.assertIn("滑点成本", md)
+        self.assertIn("隔夜跳空成本", md)
+        self.assertIn("2026-12-29", md)
+        self.assertNotIn("数据缺口", md)
+
+    def test_same_close_basis_has_no_gap(self) -> None:
+        rows = [_row("600002", "乙", 20.2, open=20.0, prev_close=20.0)]
+        paper.rebalance(
+            self.conn, _result([_cand("600002", "乙")]), rows, "2026-12-30", self.CFG_SLIP,
+            signal_date="2026-12-30", signal_closes={"600002": 20.2},
+        )
+        t = self.conn.execute("SELECT * FROM trades").fetchone()
+        self.assertEqual(t["basis"], "same_close")
+        self.assertAlmostEqual(t["ref_price"], 20.2, places=4)       # 同收盘口径参考价 = 收盘价
+        q = paper.fill_quality(self.conn)
+        self.assertEqual(q["dated"], 1)
+        self.assertEqual(q["gapped"], 0)                             # 同收盘口径没有隔夜跳空
+        self.assertIsNone(q["gap_bps"])
+        # 20.2 × 1.001 = 20.2202 → 四舍五入到分 20.22 → 实际滑点 9.9bp
+        self.assertAlmostEqual(q["slip_bps"], (t["price"] / t["ref_price"] - 1.0) * 10000, places=2)
+        self.assertAlmostEqual(q["slip_bps"], 9.9, places=1)
+
+    def test_legacy_trades_without_ref_price_are_counted_only_for_fees(self) -> None:
+        """老账本的成交没有 ref_price / signal_close：只计费用，不算滑点/跳空，并提示缺口。"""
+        self.conn.execute(
+            "INSERT INTO trades (date, code, name, side, qty, price, amount, fee, reason) "
+            "VALUES ('2026-12-20', '600001', '甲', 'buy', 1000, 10.0, 10000.0, 5.1, '旧记录')"
+        )
+        self.conn.commit()
+        q = paper.fill_quality(self.conn)
+        self.assertEqual(q["trades"], 1)
+        self.assertEqual(q["dated"], 0)
+        self.assertEqual(q["gapped"], 0)
+        self.assertIsNone(q["slip_bps"])
+        self.assertIsNone(q["gap_bps"])
+        self.assertAlmostEqual(q["fee_bps"], 5.1, places=1)
+        self.assertAlmostEqual(q["friction_total"], 5.1, places=2)
+        md = paper.render_fill_quality(q)
+        self.assertIn("数据缺口", md)
+        self.assertIn("1 笔早期成交", md)
+
+    def test_empty_ledger_and_legacy_schema_migration(self) -> None:
+        q = paper.fill_quality(self.conn)
+        self.assertEqual(q["trades"], 0)
+        self.assertIsNone(q["as_of"])
+        md = paper.render_fill_quality(q)
+        self.assertIn("还没有成交记录", md)
+
+        import sqlite3
+
+        db = Path(self.tmp.name) / "legacy_trades.db"
+        raw = sqlite3.connect(str(db))
+        raw.executescript(
+            "CREATE TABLE account (id INTEGER PRIMARY KEY, initial_capital REAL, cash REAL, opened_date TEXT, created_at TEXT);"
+            "CREATE TABLE positions (code TEXT PRIMARY KEY, name TEXT, qty INTEGER, avg_cost REAL, last_price REAL, last_price_date TEXT, opened_date TEXT);"
+            "CREATE TABLE trades (id INTEGER PRIMARY KEY, date TEXT, code TEXT, name TEXT, side TEXT, qty INTEGER, price REAL, amount REAL, fee REAL, reason TEXT);"
+            "CREATE TABLE nav (date TEXT PRIMARY KEY, equity REAL, cash REAL, market_value REAL, nav REAL, positions_count INTEGER, benchmark TEXT);"
+            "CREATE TABLE events (id INTEGER PRIMARY KEY, date TEXT, code TEXT, name TEXT, kind TEXT, detail TEXT);"
+            "INSERT INTO trades VALUES (1, '2026-12-30', '600001', '甲', 'buy', 100, 10.0, 1000.0, 5.0, '旧');"
+        )
+        raw.commit()
+        raw.close()
+        c = paper.connect(db)
+        try:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(trades)")}
+            self.assertTrue({"ref_price", "signal_close", "basis"} <= cols)
+            row = c.execute("SELECT * FROM trades WHERE id=1").fetchone()
+            self.assertEqual(row["price"], 10.0)
+            self.assertIsNone(row["ref_price"])
+            legacy_q = paper.fill_quality(c)
+            self.assertEqual(legacy_q["trades"], 1)
+            self.assertEqual(legacy_q["dated"], 0)
+        finally:
+            c.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

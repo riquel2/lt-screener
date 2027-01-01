@@ -196,6 +196,46 @@
 
 ---
 
+## 第二轮参考仓库（2027-01-01）：A 档落地记录
+
+来源：`docs/参考仓库评估_第二轮_2027-01-01.md` 第 4 节（按收益/成本排序的 A1–A5）。结论与否掉的口径记在 `docs/research_log.md`（证伪台账）。
+
+### A1 尾部超额（`research.tail_excess`）
+
+- [x] 已完成（2027-01-01）
+- **落地**：`research.py`：`tail_excess_series` 逐期取综合分 Top-N 与其余股票的前向超额均值；`tail_excess` 汇总 `top_mean / rest_mean / spread_mean / t / p / t_naive / p_naive / positive_days / positive_ratio / best / median / worst / series`，t 用 `_mean_test` 按 n_eff 修正，显著性门槛沿用 IC 家族的 `alpha/m`；`evaluate_all` 在第一个 horizon 上算好并挂到 `payload["tail_excess"]`，报告新增「三、尾部超额（Top-N 组合 vs 其余股票）」。
+- **回归**：`tests/test_research.py::TestTailExcess` 3 条（强信号检出 + Bonferroni 门槛；n_eff 收缩 t；天数不足/票数不足 gate）；`TestEvaluateAll` 新增接入断言。
+
+### A2 DSR / PBO（`research.deflated_sharpe` / `research.pbo_cscv`）
+
+- [x] 已完成（2027-01-01）
+- **落地**：`research.py`：`trial_matrix`（当前权重 + n_samples 组 Dirichlet(1) 随机权重 × 逐期 Top-N 超额，随机基线/DSR/PBO 共用同一份矩阵，口径一致）；`expected_max_sharpe`（E[max SR] 含 Euler–Mascheroni 修正）、`deflated_sharpe`（PSR 含偏度/峰度修正，`(γ4−1)/4=(超额峰度+2)/4`，n_obs 可传 n_eff）、`pbo_cscv`（CSCV 16 块、C(16,8)=12870 种对称划分，块级 sum/sumsq 拼每期 Sharpe，超上限时按 seed 抽样）；`_norm_ppf` 用二分 + erf（纯 stdlib）；报告新增「四、多重检验：DSR 与 PBO（CSCV）」；CLI 打印 DSR/PBO 摘要。
+- **口径差异**：全部纯标准库重写（参考仓库无 LICENSE），公式按 Bailey & López de Prado (2014)/(2015)；DSR 的 M 目前 = 1 + n_samples（历史人工试过的权重方案未入账，惩罚偏低，README 已注明）。
+- **回归**：`tests/test_research.py::TestMultipleTesting` 8 条（正态分位、期望最大 SR 单调性、DSR 随试验数/n_obs 收缩、DSR 拒绝分支、PBO 真信号低 / 纯噪声≈0.5 / 期数不足拒绝 / 参数非法报错 / 抽样可复现 / 试验矩阵与随机基线一致）；`test_pbo_outputs_when_enough_periods` 实跑 16 块 48 期。
+
+### A3 成交质量小报告（`paper.fill_quality` / `paper quality`）
+
+- [x] 已完成（2027-01-01）
+- **落地**：`paper.py`：`trades` 增三列 `ref_price / signal_close / basis`（`_migrate` 自动 `ALTER TABLE` 补列，老库不报错）；`rebalance(..., signal_closes=...)` 落库滑点前参考价、信号日收盘与成交口径；`fill_quality` 汇总滑点 bps/成本、隔夜跳空 bps/成本、费用 bps、合计摩擦与按日明细（老成交无参考价只计费用并报告缺口）；`render_fill_quality` 出 `out/paper/成交质量.md`；`paper rebalance` 后自动重写，`paper quality` 可单跑（+ `成交质量.json`）。
+- **回归**：`tests/test_paper.py::TestFillQuality` 4 条（买卖双向的滑点/跳空符号与按日汇总、同收盘口径无跳空、老成交缺口提示、空账本 + 旧表结构迁移）；实跑本地 `data/paper.db`（15 笔 12-30 旧成交）→ 费用 2.6bp、滑点/跳空 0/15 笔可算并提示缺口。
+
+### A4 锁 akshare 版本 + 接口 shim 测试（`akguard.py`）
+
+- [x] 已完成（2027-01-01）
+- **落地**：`.github/workflows/weekly.yml` 改 `pip install akshare==1.21.3 pandas exchange-calendars`，新增步骤 `python -m lt_screener.akguard`（版本不一致或接口缺失 → 退出 1，在抓数前失败）；新增 `src/lt_screener/akguard.py`（`PINNED_VERSION`、`INTERFACES` 10 项接口清单含新旧名别名、`missing_interfaces/check/format_report/main`）。
+- **回归**：`tests/test_akshare_compat.py` 8 条（源码 `ak.<name>` / `getattr(ak, "name")` 引用 ⊆ 清单且清单无死条目、workflow 与 `PINNED_VERSION` 一致、假模块缺接口按用途报出、新旧别名任一存在即通过、版本不一致判失败、`main` 退出码 0/1/2、已装 akshare 实测 10/10 可用）。
+
+### A5 证伪台账（`docs/research_log.md`）
+
+- [x] 已完成（2027-01-01）
+- **落地**：`docs/research_log.md`：记录规则 + 已定案 15 条（R-01~R-15，含第二轮评估对 stock-picker 数字/StockPicks/bigApush/CTBZStock 不成立的判断、日历盲区、ntfy 协议、serve 端口、Cloudflare 证书假故障等）+ 待验证 6 条（T-01~T-06，每条带判据）+ 新增条目流程。
+
+### 未做（B/C 档，等需要时再排）
+
+- B1 抽 `rules.py` 单一路径；B2 因子层零方差/有效样本守卫（已记入 `research_log.md` T-05）；B3 子区间稳健性 / 训练持有切分；C1 CNEquity demo → 历史面板（T-06）；C2 混淆对照。
+
+---
+
 ## 明确不借 / 红线（写下来防止明天又想起来）
 
 | 仓库 | 不借的理由 |

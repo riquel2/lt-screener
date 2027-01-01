@@ -18,7 +18,7 @@
 ## 快速开始
 
 ```bash
-pip install akshare            # 仅基本面需要；行情/公告/K线是纯标准库
+pip install akshare==1.21.3   # 仅基本面/交易日历需要；版本锁定见 src/lt_screener/akguard.py；行情/公告/K线是纯标准库
 
 # 1) 离线演示（合成样本，不联网）
 python -m lt_screener demo
@@ -43,12 +43,13 @@ python -m lt_screener alerts --days 7
 python -m lt_screener paper init --date 2026-12-30
 python -m lt_screener paper rebalance --date 2026-12-30     # 默认读 out/alerts/alerts_latest.json 自动清仓高危
 python -m lt_screener paper report
+python -m lt_screener paper quality         # 成交质量：滑点 / 隔夜跳空 / 费用，按日汇总 → out/paper/成交质量.md
 python -m lt_screener paper eval            # 门禁 + 净值回撤 + 回合/前向收益 + bootstrap CI
 
 # 7) 公告风险分 JSON + 研究检验 + 前视/对账自检 + 推送
 python -m lt_screener alerts --date 2026-12-30 --tau-days 14 --threshold 0.5
 python -m lt_screener sample-plan --out out --days 730 --target 35   # 生成/读取事前截面日抽样计划（config/research_plan.json）
-python -m lt_screener research --no-fetch   # IC/随机基线/Kendall W/相位敏感性（样本不足会拒绝出数）
+python -m lt_screener research --no-fetch   # IC/随机基线/尾部超额/DSR+PBO/Kendall W/相位敏感性（样本不足会拒绝出数）
 python -m lt_screener research --sample-plan config/research_plan.json --no-fetch   # 只用事前抽样日（非重叠）算 IC
 python -m lt_screener audit --today 2026-12-30
 python -m lt_screener notify --dry-run --text "测试"
@@ -71,7 +72,7 @@ python -m unittest discover -s tests
 ```
 
 Windows 下若提示找不到模块，先在项目根设置 `PYTHONPATH=src`，或 `pip install -e .`。
-产物：`out/<日期>/观察池周报.md`、`dashboard.html`、`result.json`；交互看板在 `out/ui/index.html`；盯盘在 `out/watch/`；公告排雷在 `out/alerts/`（含 `alerts_latest.json`）；账本在 `out/paper/`；审计在 `out/audit/`；研究检验在 `out/research/`。
+产物：`out/<日期>/观察池周报.md`、`dashboard.html`、`result.json`；交互看板在 `out/ui/index.html`；盯盘在 `out/watch/`；公告排雷在 `out/alerts/`（含 `alerts_latest.json`）；账本在 `out/paper/`（含 `成交质量.md`）；审计在 `out/audit/`；研究检验在 `out/research/`。
 
 ## 目录结构
 
@@ -90,21 +91,22 @@ lt-screener/
 │   ├── paper.py               # 模拟账本：调仓约束/费用/NAV/报告
 │   ├── constraints.py         # 组合约束：相关性簇、单票/单簇上限、HHI/有效持仓
 │   ├── evaluation.py          # 账本评测：gate、前向收益、结算语义、bootstrap CI、walk-forward
-│   ├── research.py            # 研究检验：rank IC+Bonferroni / 随机权重基线 / Kendall W / 相位敏感性
+│   ├── research.py            # 研究检验：rank IC+Bonferroni / 随机基线 / 尾部超额 / DSR+PBO / Kendall W / 相位敏感性
 │   ├── sampling.py            # 样本外截面日抽样：周网格、S20/S60、有效样本 n_eff、功效 required_n、regime 标签
 │   ├── audit.py               # 前视检查 + 逐日对账（账本回放、PIT 公告日、lots 漂移）
 │   ├── notify.py              # 推送：飞书/企微/钉钉/generic webhook + dry-run
 │   ├── ui.py                  # 单文件离线看板生成：聚合 result.json / paper.db / alerts / 抽样计划 → out/ui/index.html
 │   ├── serve.py               # 本地自动刷新看板：按交易日历定时跑 run/alerts/ui + 仅本机 HTTP 服务（自动重载）
-│   ├── trade_calendar.py      # 交易日门禁（XSHG 日历 + 兜底，15:00 收盘线）
+│   ├── trade_calendar.py      # 交易日门禁（精确日历文件 + XSHG + 兜底，15:00 收盘线）
+│   ├── akguard.py             # akshare 接口守卫：锁定版本 1.21.3 + 关键接口清单存在性检查（CI 每跑必查）
 │   ├── report.py              # Markdown 周报 + HTML 看板（60日涨幅% / 簇列）
 │   ├── demo.py                # 合成样本（仅演示/自检）
-│   └── cli.py                 # demo / run / score / watch / alerts / research / sample-plan / audit / notify / ui / serve / calendar / paper(init|rebalance|report|eval)
+│   └── cli.py                 # demo / run / score / watch / alerts / research / sample-plan / audit / notify / ui / serve / calendar / paper(init|rebalance|report|quality|eval)
 ├── .github/
 │   ├── workflows/weekly.yml   # 周跑：workflow_dispatch（preview/notify 输入）+ schedule 兜底
 │   └── scripts/check_state.py # CI 状态断言：报告存在、观察池非空、快照库行数 ≥ 门槛
 ├── ops/                       # cron_dispatch.mjs + wrangler.toml（Cloudflare Worker 准点触发 workflow_dispatch）
-├── tests/                     # 215 个 unittest
+├── tests/                     # 240 个 unittest
 ├── data/                      # screener.db、paper.db（运行时生成，不进 git，CI 用 actions/cache）
 └── out/                       # 报告输出
 ```
@@ -175,18 +177,22 @@ lt-screener/
 
 ## 研究检验（`research`）
 
-`python -m lt_screener research` 在**本地快照库**上做四项统计检验，输出 `out/research/研究检验_<最后日期>.md`。四项全部 gate 化：样本不够就打印「⛔ 拒绝出数：…」并告诉你还差多少，不给伪数字。
+`python -m lt_screener research` 在**本地快照库**上做六项统计检验，输出 `out/research/研究检验_<最后日期>.md`。六项全部 gate 化：样本不够就打印「⛔ 拒绝出数：…」并告诉你还差多少，不给伪数字。被否掉的口径与待验问题记在 `docs/research_log.md`（证伪台账，借 a-share-quant-sim 的写法）。
 
 | 检验 | 门槛 | 输出 |
 | --- | --- | --- |
 | rank IC（综合分 + 四维 × 20/60 日超额） | ≥ 10 个截面日 | mean IC / IR / t（按 n_eff）/ p / `alpha/m`（Bonferroni，m=(维度数+1)×horizon 数）/ 是否显著；报告表含 天数 n · n_eff · V |
 | 随机权重基线 | ≥ 10 个截面日 | Dirichlet(1) 采 30 组权重（seed 42）top_n 前向超额分布、当前权重分位与 p 值 |
+| 尾部超额（A1） | ≥ 10 个走完窗口的截面日 | 综合分 Top-N 的 H 日前向超额均值 vs 其余股票：n_eff 修正 t/p、正超额天数占比、最好/中位/最差；门槛沿用 `alpha/m`；读法与 IC 互补（IC 看全截面单调性，尾部只看真会买的头部） |
+| DSR / PBO（A2） | 同试验矩阵；PBO 需 ≥ 32 期（16 块 × 每块 ≥ 2 期） | DSR：M 次试验（当前 + 随机权重）的期望最大 Sharpe 基准 SR* 下重算 PSR，`DSR ≥ 0.95` 才算；PBO：CSCV 16 块对称交叉验证，训练最优在测试集掉到中位数以下的比例，`PBO > 0.5` = 选择过程本身在拟合噪声 |
 | Kendall W 跨年排名一致性 | ≥ 3 年期、每期 ≥ 5 只 | 带并列修正的 W、chi²、近似 p |
 | 调仓相位敏感性 | ≥ 4 个周期（默认 period=5、holding=20） | 各相位均值/正数、best/worst/spread |
 
+尾部超额与 DSR/PBO 共用同一份「权重方案 × 逐期 Top-N 前向超额」试验矩阵（`research.trial_matrix`），一次算完，口径完全一致；DSR 的 `n_obs` 传 `n_eff`（防重叠窗口把显著性放大），PBO 固定 16 块、期数不足直接拒绝。公式与实现均为纯标准库重写（参考仓库 `stock-picker` 无 LICENSE，只借方法不复制代码）。
+
 前向超额统一用**可执行口径**（与账本一致）：信号日 d 的排名 → **T+1 开盘价入场 → 再持有 h 个交易日开盘价出场**，基准用相同两个日期的指数开盘价；不用 d 日收盘价当入场价（快照收盘后才生成，那是 same_close 前视）。参与检验的股票池是 `screen(..., require_trend=True)` 的候选（年线已验证），不把没验证趋势的股票混进横截面。
 
-快照库只有 1 个交易日（当前 2026-12-30）时：IC/随机基线均报「截面天数 0 < 10，还需 9 个交易日」，Kendall W「至少需要 3 期」，相位「不足 20 个交易日」——全部拒绝，符合设计。
+快照库只有 1~2 个交易日时：IC/随机基线/尾部超额均报「截面天数 < 10」，DSR/PBO 同样拒绝，Kendall W「至少需要 3 期」，相位「不足 20 个交易日」——全部拒绝，符合设计。
 
 ### 样本外截面日抽样（`sample-plan`）
 
@@ -199,6 +205,15 @@ lt-screener/
 - 功效：`required_n(ic, sd, m)`。m=10、sd=0.08 时 IC=0.08 要 14 个截面、IC=0.05 要 35 个（≈2.9 年）；**10 个截面只能排除「完全没信号」，不能证明「有信号」**；
 - 合格性（有快照、覆盖闸门通过、audit 无 error、候选 ≥ 10）自动判定，**不按 IC 好坏剔除**；缺样本日不补、不顺延；改 `rules.json` 参数 → 换锚定日重来。
 
+## 成交质量（`paper quality`）
+
+`python -m lt_screener paper quality` 读 `data/paper.db` 的成交记录，出 `out/paper/成交质量.md`（+ `成交质量.json`）；`paper rebalance` 调仓后也会自动重写。
+
+- **滑点** =（成交价 / 参考价 − 1）× 方向 × 10000（买入 +1、卖出 −1，成本为正）；参考价是滑点前的执行价（开盘口径 = 开盘价，同收盘口径 = 收盘价）——正常应等于 `config/paper.json` 的 `slippage`（0.1% = 10bp），偏差可反查四舍五入到分或口径混用；
+- **隔夜跳空** =（参考价 / 信号日收盘 − 1）× 方向 × 10000：信号在信号日收盘后才有、次日开盘才能成交，这段跳空是正数就是成本；只在开盘口径且记到信号日收盘价时统计（同收盘口径没有这段）；
+- **费用** = 费用 / 成交额 × 10000；**合计摩擦** = 费用 + 滑点成本 + 隔夜跳空成本（元）；总览之外按调仓日汇总；
+- 成交记录新增三列 `ref_price` / `signal_close` / `basis`（老库自动 `ALTER TABLE` 补列）；**早于这次改动的成交没有参考价**，只计成交额与费用，报告里会显式写「数据缺口 N 笔」而不是当 0 滑点。
+
 ## 前视检查与对账（`audit`）
 
 `python -m lt_screener audit` 纯本地、离线：对 `data/paper.db` 逐日重放（现金 ±0.02、`equity=cash+mv`、`nav=equity/initial`、持仓数），逐笔回放 `lots`（卖空/T+1 违规/未来交易），重算每笔费用，校验 nav 口径（`open` 必须 `signal_date < date`、`same_close` 必须相等）；对 `data/screener.db` 校验 PIT（`notice_date ≤ snap_date`）、`close > 0`、`trade_status` 合法、缺 `notice_date` 记 warn。有 error → 退出 1，报告写 `out/audit/对账审计_<日期>.md`。
@@ -207,6 +222,7 @@ lt-screener/
 
 - `.github/workflows/weekly.yml`：`workflow_dispatch`（`trade_date` / `preview` / `notify` 三个输入）为主入口，`schedule`（周五 10:40 UTC = 北京 18:40）仅兜底——原生 schedule 实测会延迟数小时，准点靠 `ops/cron_dispatch.mjs`（Cloudflare Worker，`wrangler.toml` 配 `crons = ["40 10 * * 5"]`，调 `workflow_dispatch`，`fetch` 支持 `?preview=1&notify=1&trade_date=`）。
 - `preview=true`：`run --dry-run`（不落库，报告写到 `out/<date>/`）+ `check_state.py --preview`（断言 `result.json` 存在且观察池非空）；正式：`run` → `check_state.py`（断言快照库该日行数 ≥ 1000）→ `paper init`（无库时）→ `alerts` → `paper rebalance` → `paper eval` → `audit` → `ui`（刷新 `out/ui/index.html`）。
+- 依赖版本：`pip install akshare==1.21.3 pandas exchange-calendars`（akshare 接口名常改，锁版本），装着后 CI 立刻跑 `python -m lt_screener.akguard` 校验版本与 10 个关键接口；升版本要同步改 workflow 与 `akguard.PINNED_VERSION`；
 - 数据库用 `actions/cache`（`data/*.db` 不进 git）；报告用 `git add -f out/` + `git diff --cached --quiet` 幂等提交（无变化不发空提交，提交信息带 `[skip ci]`）；推送 `notify=true` + secret `LT_NOTIFY_WEBHOOK`（飞书/企微/钉钉/generic 自动识别，未配置则跳过不报错）。
 
 ## 可视化看板（`ui`）
@@ -219,7 +235,7 @@ lt-screener/
 | 排除漏斗 | `result.json` | 11 条排除规则命中数条形图（占全市场比例）+ 缺失指标提示 + 口径说明 |
 | 模拟账本 | `data/paper.db` | 初始资金 / 总资产 / 现金 / 持仓市值 / 浮动盈亏 / 净值；持仓明细（成本、现价、盈亏、占比）；净值曲线（≥2 期时画 SVG，1 期给提示）；成交记录、账本事件；公告高危清仓提示 |
 | 公告风险 | `out/alerts/alerts_latest.json` | 公告数 / 命中 / τ / 阈值 / 高危代码；逐代码风险分（0–1 条 + 是否超阈值）；命中公告列表（仅 `http(s)` 链接生成可点击链接） |
-| 研究检验 | `out/research/样本日计划.json` | 锚定日 / 快照日 / m / 独立截面目标（`required_n(0.05, 0.08, m)` = 35）；S20 / S60 计划点数与已落库进度；四项检验的样本门槛状态（待样本 / 可运行） |
+| 研究检验 | `out/research/样本日计划.json` | 锚定日 / 快照日 / m / 独立截面目标（`required_n(0.05, 0.08, m)` = 35）；S20 / S60 计划点数与已落库进度；六项检验的样本门槛状态（IC / 随机基线 / 尾部超额 / DSR / PBO / Kendall W / 相位敏感性，待样本 / 可运行） |
 
 保真与安全：所有文案、数字口径与原 `report.py` 看板、`paper.py` / `announcements.py` / `sampling.py` 一致；原 `out/<日期>/dashboard.html` 保留不动；数据以 `<script type="application/json">` 内嵌，`<` 转义为 `\u003c`（股票名含 `</script>` 不会提前闭合脚本块）；不嵌入 `meta.source` 的绝对路径；风险公告 URL 仅 `http/https` 可点击；空状态（未建账 / 无 alerts / 无抽样计划）给出对应生成命令，不伪造占位数据。窄屏（≤960px 单列、≤600px 指标两列）自适应；键盘可操作（Tab 切页签、←/→ 切页签、表行回车选择）。
 
@@ -243,7 +259,7 @@ python -m lt_screener serve --intraday 900  # 可选：盘中每 15 分钟预演
 - 财务指标来自东财「业绩报表」汇总口径，与原始财报可能因追溯调整有细微差异；
 - 缺 `商誉/净资产`、`PE/PB 五年分位`、`三年复合增速` 三个维度（免费接口里拿不到整洁的全市场口径，故未纳入配置，避免用估算值凑数）；
 - `股息率` 取东财「最新股息率」，与「近 12 个月实际分红」可能有差异；
-- 打分是样本内相对排名，不是收益预测；`research` 已把 IC / 随机基线 / Kendall W / 相位敏感性做成可复算的检验，但本地快照库目前只有 1 个交易日，四项全部被 gate 拒绝；按 `docs/样本外验证_截面日抽取方案.md` 的周度抽样，S20 才 ~12 个截面/年，要 35 个独立截面（≈2.9 年）才够 80% 功效检出 IC=0.05——**「规则是否长期有效」现在没有答案，只能按计划等样本**；
+- 打分是样本内相对排名，不是收益预测；`research` 已把 IC / 随机基线 / 尾部超额 / DSR+PBO / Kendall W / 相位敏感性做成可复算的检验，但本地快照库目前只有 1~2 个交易日，六项全部被 gate 拒绝；DSR/PBO 的「试过多少组权重」目前只算了随机权重那一批（M = 1 + n_samples），历史人工试过的权重方案还没入账，DSR 的惩罚是**低估**的；按 `docs/样本外验证_截面日抽取方案.md` 的周度抽样，S20 才 ~12 个截面/年，要 35 个独立截面（≈2.9 年）才够 80% 功效检出 IC=0.05——**「规则是否长期有效」现在没有答案，只能按计划等样本**；
 - 公告风险分的严重度系数与 τ=14 天是人工设定，未经过历史校准；alerts JSON 超过 `alerts_max_age_days`（默认 7 天）视为过期不自动清仓；
 - 模拟账本只有向前记录：目前从 2026-12-30 建仓 1 期，样本极少，前几周盈亏更多反映市场风格而非规则有效性；`paper eval` 在样本不足时会明确拒绝出数（当前 0 回合、0 个走完窗口）；
 - 相关性簇按 60 日收益单链聚类，只在调仓时对新开仓做上限约束，存量持仓随行情漂移可能临时超过 25%（不强制平仓，下期报告如实展示）；观察池（周报 TOP30）本身**不按行业/簇限制**，只给同簇提示；

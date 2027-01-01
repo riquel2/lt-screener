@@ -1,0 +1,33 @@
+{
+  "as_of": "2026-12-30",
+  "trades": 15,
+  "dated": 0,
+  "gapped": 0,
+  "buy_count": 15,
+  "sell_count": 0,
+  "notional": 938579.0,
+  "fees": 244.04,
+  "fee_bps": 2.6,
+  "slip_bps": null,
+  "slip_cost": 0.0,
+  "gap_bps": null,
+  "gap_cost": 0.0,
+  "friction_total": 244.04,
+  "by_date": [
+    {
+      "date": "2026-12-30",
+      "trades": 15,
+      "buys": 15,
+      "sells": 0,
+      "notional": 938579.0,
+      "fees": 244.04,
+      "fee_bps": 2.6,
+      "slip_bps": null,
+      "slip_cost": 0.0,
+      "gap_bps": null,
+      "gap_cost": 0.0,
+      "dated": 0,
+      "gapped": 0
+    }
+  ]
+}

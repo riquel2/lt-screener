@@ -210,6 +210,198 @@ class TestPhaseSensitivity(unittest.TestCase):
             research.phase_sensitivity(dates, 0, lambda d: 0.0)
 
 
+class TestTailExcess(unittest.TestCase):
+    """A1 尾部超额：Top-N 与其余股票的 H 日前向超额差、n_eff 修正、走完窗口门槛。"""
+
+    @staticmethod
+    def _panel(days: int = 12, n_codes: int = 40, gap: float = 0.05, seed: int = 5):
+        rng = random.Random(seed)
+        scores: dict[str, dict[str, float]] = {}
+        fwd: dict[str, dict[str, float]] = {}
+        for i in range(days):
+            d = f"2026-03-{i + 1:02d}"
+            scores[d] = {f"S{j:02d}": float(j) for j in range(n_codes)}
+            base = gap + rng.gauss(0, 0.004)
+            fwd[d] = {
+                f"S{j:02d}": (base + rng.gauss(0, 0.002) if j >= n_codes - 10 else rng.gauss(0, 0.002))
+                for j in range(n_codes)
+            }
+        return scores, fwd
+
+    def test_strong_tail_is_detected(self) -> None:
+        scores, fwd = self._panel()
+        te = research.tail_excess(scores, fwd, top_n=10, horizon=20, min_days=10)
+        self.assertTrue(te["gate_ok"])
+        self.assertEqual(te["days"], 12)
+        self.assertEqual(te["n_trials"], 1)
+        self.assertEqual(te["positive_days"], 12)
+        self.assertAlmostEqual(te["top_mean"], 0.05, delta=0.01)
+        self.assertAlmostEqual(te["rest_mean"], 0.0, delta=0.01)
+        self.assertAlmostEqual(te["spread_mean"], te["top_mean"] - te["rest_mean"], places=4)
+        self.assertGreater(te["t"], 5.0)
+        self.assertTrue(te["significant"])
+        self.assertEqual(len(te["series"]), 12)
+        self.assertEqual(te["best"], max(s["top"] for s in te["series"]))
+        # Bonferroni 家族放大 → 门槛收紧：m=10 时 alpha/m=0.005，若 t 只到 2.5 左右就可能翻成不显著
+        te_strict = research.tail_excess(scores, fwd, top_n=10, horizon=20, min_days=10, n_trials=10)
+        self.assertAlmostEqual(te_strict["alpha_bonferroni"], 0.005, places=9)
+        self.assertTrue(te_strict["significant"])
+
+    def test_n_eff_shrinks_t(self) -> None:
+        # 信号调到 t_naive≈3：名义天数显著，n_eff=2 后不再显著
+        scores, fwd = self._panel(days=12, gap=0.004, seed=5)
+        raw = research.tail_excess(scores, fwd, top_n=10, horizon=20, min_days=10)
+        eff = research.tail_excess(scores, fwd, top_n=10, horizon=20, min_days=10, n_eff=2.0)
+        self.assertEqual(eff["n_eff"], 2.0)
+        self.assertAlmostEqual(eff["inflation"], 6.0, places=2)
+        self.assertAlmostEqual(eff["t"], raw["t_naive"] * (2.0 / 12) ** 0.5, delta=0.05)
+        self.assertLess(abs(eff["t"]), abs(raw["t_naive"]))
+        self.assertGreater(eff["p"], raw["p"])
+        self.assertLess(raw["p"], 0.05)
+        self.assertGreater(eff["p"], 0.05)
+        self.assertTrue(raw["significant"])
+        self.assertFalse(eff["significant"])
+
+    def test_gate_refuses_short_history_or_too_few_names(self) -> None:
+        scores, fwd = self._panel(days=5)
+        te = research.tail_excess(scores, fwd, top_n=10, horizon=20, min_days=10)
+        self.assertFalse(te["gate_ok"])
+        self.assertIn("5 个 < 门槛 10", te["refusal"])
+        self.assertIn("至少还需 5", te["refusal"])
+        self.assertNotIn("top_mean", te)
+        scores2, fwd2 = self._panel(days=12, n_codes=8)
+        te2 = research.tail_excess(scores2, fwd2, top_n=10, min_days=10)
+        self.assertFalse(te2["gate_ok"])
+        self.assertEqual(te2["days"], 0)
+        self.assertIn("0 个 < 门槛 10", te2["refusal"])
+
+
+class TestMultipleTesting(unittest.TestCase):
+    """A2 多重检验：DSR（期望最大 Sharpe 打折）与 PBO（CSCV 16 块）。"""
+
+    def test_norm_ppf_matches_known_quantiles(self) -> None:
+        self.assertAlmostEqual(research._norm_ppf(0.975), 1.9599639845, places=6)
+        self.assertAlmostEqual(research._norm_ppf(0.95), 1.6448536269, places=6)
+        self.assertAlmostEqual(research._norm_ppf(0.5), 0.0, places=9)
+        for p in (0.001, 0.01, 0.3, 0.8, 0.999):
+            self.assertAlmostEqual(research._norm_cdf(research._norm_ppf(p)), p, places=9)
+        with self.assertRaises(research.ResearchError):
+            research._norm_ppf(0.0)
+
+    def test_expected_max_sharpe_grows_with_trials_and_variance(self) -> None:
+        s2 = research.expected_max_sharpe(2, 0.01)
+        s30 = research.expected_max_sharpe(30, 0.01)
+        s300 = research.expected_max_sharpe(300, 0.01)
+        self.assertGreater(s30, s2)
+        self.assertGreater(s300, s30)
+        self.assertGreater(research.expected_max_sharpe(30, 0.04), s30)
+        self.assertEqual(research.expected_max_sharpe(30, 0.0), 0.0)
+        self.assertEqual(research.expected_max_sharpe(1, 0.01), 0.0)
+
+    def test_dsr_penalizes_more_trials_and_smaller_n_obs(self) -> None:
+        rng = random.Random(21)
+        series = [0.012 + rng.gauss(0, 0.02) for _ in range(40)]
+        sr = research._series_stats(series)["sharpe"]
+        self.assertGreater(sr, 0.4)
+        # 试验间没有差异（全部同 SR）→ SR*=0 → DSR = PSR(SR>0) ≈ 0.999
+        flat = research.deflated_sharpe(series, [sr] * 30)
+        self.assertTrue(flat["gate_ok"])
+        self.assertEqual(flat["sr0"], 0.0)
+        self.assertGreater(flat["dsr"], 0.99)
+        self.assertTrue(flat["significant"])
+        # 试验间 SR 分散 → SR* 抬高 → DSR 下降；试验数越多 SR* 越高、DSR 越低
+        wide5 = [sr + (i - 2) * 0.1 for i in range(5)]
+        wide25 = [sr + (i - 12) * 0.1 for i in range(25)]
+        d5 = research.deflated_sharpe(series, wide5)
+        d25 = research.deflated_sharpe(series, wide25)
+        self.assertGreater(d5["sr0"], 0.0)
+        self.assertGreater(d25["sr0"], d5["sr0"])
+        self.assertLess(d25["dsr"], d5["dsr"])
+        self.assertFalse(d25["significant"])
+        # n_obs 收缩（重叠修正）→ 正的 SR−SR* 被平方根压小 → DSR 下降
+        flat_shrunk = research.deflated_sharpe(series, [sr] * 30, n_obs=6.0)
+        self.assertEqual(flat_shrunk["n_obs"], 6.0)
+        self.assertLess(flat_shrunk["dsr"], flat["dsr"])
+        # n_obs 被夹在 [3, n]
+        self.assertEqual(research.deflated_sharpe(series, wide25, n_obs=1.0)["n_obs"], 3.0)
+        self.assertEqual(research.deflated_sharpe(series, wide25, n_obs=999.0)["n_obs"], 40.0)
+
+    def test_dsr_gate_refusals(self) -> None:
+        short = research.deflated_sharpe([0.01, 0.02, -0.01], [1.0, 0.5, 0.2])
+        self.assertFalse(short["gate_ok"])
+        self.assertIn("至少需要 4 期", short["refusal"])
+        one = research.deflated_sharpe([0.01, 0.02, 0.03, 0.0], [1.0])
+        self.assertFalse(one["gate_ok"])
+        self.assertIn("试验数 1 < 2", one["refusal"])
+
+    def test_pbo_low_when_one_trial_really_better(self) -> None:
+        rng = random.Random(3)
+        t_len, n = 60, 5
+        mat = [
+            [0.01 + rng.gauss(0, 0.005)] + [rng.gauss(0, 0.02) for _ in range(n - 1)]
+            for _ in range(t_len)
+        ]
+        res = research.pbo_cscv(mat, blocks=6)
+        self.assertTrue(res["gate_ok"])
+        self.assertEqual(res["n_combos"], 20)       # C(6,3)
+        self.assertEqual(res["block_len"], 10)
+        self.assertLessEqual(res["pbo"], 0.2)
+        self.assertFalse(res["overfit"])
+        self.assertGreater(res["oos_sharpe_best"], 1.5)     # 真信号在样本外依然强
+        self.assertGreater(res["is_sharpe_best"], 1.5)
+
+    def test_pbo_high_for_pure_noise(self) -> None:
+        rng = random.Random(4)
+        t_len, n = 96, 8
+        mat = [[rng.gauss(0, 0.02) for _ in range(n)] for _ in range(t_len)]
+        res = research.pbo_cscv(mat, blocks=12)
+        self.assertTrue(res["gate_ok"])
+        self.assertEqual(res["periods"], 96)
+        self.assertGreater(res["pbo"], 0.4)
+        self.assertLess(res["pbo"], 0.7)
+        self.assertTrue(res["overfit"])
+
+    def test_pbo_gate_errors_and_subsampling(self) -> None:
+        rng = random.Random(5)
+        short = [[rng.gauss(0, 0.01) for _ in range(3)] for _ in range(10)]
+        g = research.pbo_cscv(short, blocks=16)
+        self.assertFalse(g["gate_ok"])
+        self.assertIn("期数 10 不足", g["refusal"])
+        single = [[rng.gauss(0, 0.01)] for _ in range(40)]
+        self.assertIn("试验数 1 < 2", research.pbo_cscv(single, blocks=4)["refusal"])
+        with self.assertRaises(research.ResearchError):
+            research.pbo_cscv(short, blocks=3)
+        with self.assertRaises(research.ResearchError):
+            research.pbo_cscv([[0.1, 0.2], [0.3]], blocks=4)
+        # 组合数超过上限 → 按 seed 抽样子集，且可复现
+        mat = [[rng.gauss(0, 0.01) for _ in range(4)] for _ in range(60)]
+        a = research.pbo_cscv(mat, blocks=6, max_combos=5, seed=2)
+        b = research.pbo_cscv(mat, blocks=6, max_combos=5, seed=2)
+        self.assertEqual(a["n_combos"], 5)
+        self.assertEqual(a, b)
+
+    def test_trial_matrix_alignment_and_consistency(self) -> None:
+        _, dims, fwd = _make_panel(n_days=8, n_codes=20, seed=7)
+        w = {"quality": 30, "growth": 25, "valuation": 30, "shareholder": 15}
+        tm = research.trial_matrix(dims, fwd[20], w, top_n=5, n_samples=6, seed=1, min_days=5)
+        self.assertTrue(tm["gate_ok"])
+        self.assertEqual(len(tm["trials"]), 7)
+        self.assertEqual([t["name"] for t in tm["trials"]], ["current"] + [f"random_{i:02d}" for i in range(6)])
+        self.assertEqual(tm["days"], len(tm["dates"]))
+        for t in tm["trials"]:
+            self.assertEqual(len(t["series"]), tm["days"])
+            self.assertTrue(all(isinstance(x, float) for x in t["series"]))
+        for t in tm["trials"][1:]:
+            self.assertAlmostEqual(sum(t["weights"].values()), 1.0, places=9)
+        # 与 random_weight_baseline 的 current 完全一致（同一套采样）
+        rw = research.random_weight_baseline(dims, fwd[20], w, top_n=5, n_samples=6, seed=1, min_days=5)
+        cur_series = tm["trials"][0]["series"]
+        self.assertAlmostEqual(rw["current"], round(sum(cur_series) / len(cur_series), 5), places=9)
+        tm2 = research.trial_matrix(dims, fwd[20], w, top_n=5, n_samples=6, seed=1, min_days=5)
+        self.assertEqual(tm["trials"][0]["series"], tm2["trials"][0]["series"])
+        self.assertEqual(tm["trials"][3]["series"], tm2["trials"][3]["series"])
+
+
 class TestEvaluateAll(unittest.TestCase):
     def test_all_refuse_when_sample_too_small(self) -> None:
         scores, dims, fwd = _make_panel(n_days=2, n_codes=15)
@@ -285,6 +477,68 @@ class TestEvaluateAll(unittest.TestCase):
             self.assertEqual(r["t"], r["t_naive"])
         md2 = research.render_research_report({**sch, "as_of": "2026-01-25", "generated_at": "t"})
         self.assertIn("**预注册样本日**", md2)
+
+    def test_tail_dsr_pbo_wired_into_evaluate_all(self) -> None:
+        """A1/A2 接入 evaluate_all：尾部超额与 DSR 出数、PBO 期数不足拒绝；报告含三节。"""
+        scores, dims, fwd = _make_panel(n_days=24, n_codes=40, seed=13)
+        payload = research.evaluate_all(
+            scores, dims, {20: fwd[20]},
+            current_weights={"quality": 30, "growth": 25, "valuation": 30, "shareholder": 15},
+            horizons=[20], min_days=10, min_names=10, top_n=10, n_samples=8, seed=42,
+            min_years=3, period=5, holding=20, min_periods=1,
+        )
+        te = payload["tail_excess"]
+        self.assertTrue(te["gate_ok"])
+        self.assertEqual(te["horizon"], 20)
+        self.assertEqual(te["top_n"], 10)
+        self.assertEqual(te["days"], 24)
+        self.assertEqual(te["n_trials"], 5)                 # (4 维 + 综合) × 1 horizon
+        self.assertAlmostEqual(te["alpha_bonferroni"], 0.01, places=9)
+        self.assertEqual(te["label"], "综合分")
+        self.assertEqual(len(te["series"]), 24)
+
+        dsr = payload["dsr"]
+        self.assertTrue(dsr["gate_ok"])
+        self.assertEqual(dsr["horizon"], 20)
+        self.assertEqual(dsr["n_trials"], 9)                # 当前 + 8 组随机权重
+        self.assertGreaterEqual(dsr["dsr"], 0.0)
+        self.assertLessEqual(dsr["dsr"], 1.0)
+        self.assertEqual(dsr["threshold"], 0.95)
+
+        pbo = payload["pbo"]
+        self.assertFalse(pbo["gate_ok"])                    # 24 期 < 16 块 × 2 期
+        self.assertIn("期数 24 不足", pbo["refusal"])
+
+        md = research.render_research_report({**payload, "as_of": "2026-01-24", "generated_at": "t"})
+        self.assertIn("## 三、尾部超额", md)
+        self.assertIn("## 四、多重检验", md)
+        self.assertIn("DSR", md)
+        self.assertIn("PBO", md)
+        self.assertIn("## 五、Kendall W", md)
+        self.assertIn("## 六、调仓相位敏感性", md)
+        self.assertIn("PBO ≤ 0.5" if pbo.get("gate_ok") else "期数 24 不足", md)
+
+    def test_pbo_outputs_when_enough_periods(self) -> None:
+        """48 期 × 6 试验：CSCV 16 块（每块 3 期）可通过并给出 PBO 数值。"""
+        scores, dims, fwd = _make_panel(n_days=48, n_codes=20, seed=17)
+        payload = research.evaluate_all(
+            scores, dims, {20: fwd[20]},
+            current_weights={"quality": 30, "growth": 25, "valuation": 30, "shareholder": 15},
+            horizons=[20], min_days=10, min_names=5, top_n=5, n_samples=5, seed=7,
+            min_years=3, period=5, holding=20, min_periods=1,
+        )
+        pbo = payload["pbo"]
+        self.assertTrue(pbo["gate_ok"])
+        self.assertEqual(pbo["blocks"], 16)
+        self.assertEqual(pbo["periods"], 48)
+        self.assertEqual(pbo["block_len"], 3)
+        self.assertEqual(pbo["n_combos"], 12870)
+        self.assertGreaterEqual(pbo["pbo"], 0.0)
+        self.assertLessEqual(pbo["pbo"], 1.0)
+        md = research.render_research_report({**payload, "as_of": "2026-01-48", "generated_at": "t"})
+        self.assertIn("CSCV 切 16 块", md)
+        self.assertIn("**PBO = ", md)
+        self.assertIn("训练最优组合的 Sharpe", md)
 
 
 class TestForwardExcess(unittest.TestCase):

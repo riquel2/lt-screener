@@ -54,7 +54,12 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install akshare pandas exchange-calendars
+          # akshare 锁版本：上游改接口名很频繁（如 tool_trade_date_hist_sina → calendar_trade_date_hist_sina）；
+          # 升版本时同步改 src/lt_screener/akguard.py 的 PINNED_VERSION
+          pip install akshare==1.21.3 pandas exchange-calendars
+
+      - name: Check akshare interfaces
+        run: python -m lt_screener.akguard
 
       - name: Restore databases
         uses: actions/cache/restore@v4

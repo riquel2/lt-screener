@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -61,7 +62,10 @@ CREATE TABLE IF NOT EXISTS trades (
     price  REAL NOT NULL,
     amount REAL NOT NULL,
     fee    REAL NOT NULL,
-    reason TEXT
+    reason TEXT,
+    ref_price    REAL,   -- 滑点前的执行参考价（开盘口径=开盘价，同收盘口径=收盘价）
+    signal_close REAL,   -- 信号日收盘价（衡量「信号日收盘 → 成交」的隔夜跳空成本）
+    basis        TEXT    -- open / same_close / close_same_day
 );
 CREATE TABLE IF NOT EXISTS nav (
     date            TEXT PRIMARY KEY,
@@ -156,6 +160,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     pcols = {r["name"] for r in conn.execute("PRAGMA table_info(positions)")}
     if "cluster_id" not in pcols:
         conn.execute("ALTER TABLE positions ADD COLUMN cluster_id INTEGER")
+    # 成交质量三列：老账本的成交没有记录滑点前价格/信号日收盘/口径 → 保持 NULL，报告里按缺失处理
+    tcols = {r["name"] for r in conn.execute("PRAGMA table_info(trades)")}
+    for col, typ in (("ref_price", "REAL"), ("signal_close", "REAL"), ("basis", "TEXT")):
+        if col not in tcols:
+            conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {typ}")
     ensure_lots(conn)
     conn.commit()
 
@@ -424,6 +433,7 @@ def rebalance(
     prev_trade_date: str | None = None,
     adjust_factors: Mapping[str, float] | None = None,
     returns_by_code: Mapping[str, Sequence[float]] | None = None,
+    signal_closes: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """按「信号日排名 + 调仓日行情」执行一次低频调仓，并记一笔 NAV。
 
@@ -447,6 +457,7 @@ def rebalance(
         adjust_factors: {code: 复权因子}，调用方用前复权/不复权 K 线算好传入（跨多日除权也成立）。
         returns_by_code: {code: 近 60 日收益率序列}，用于相关性簇聚类（ρ ≥ corr_threshold 同簇，
             同簇权重上限 max_cluster_weight）；不传则不做簇约束。
+        signal_closes: {code: 信号日收盘价}；仅用于成交质量报告（隔夜跳空成本），不参与成交与估值。
 
     Returns:
         本次调仓摘要（成交、事件、口径、除权调整、簇与风险摘要、最新净值）。
@@ -467,6 +478,9 @@ def rebalance(
     cash = float(acct["cash"])
     initial = float(acct["initial_capital"])
     risk = {str(c).strip() for c in risk_codes if str(c).strip()}
+    sig_close = {
+        str(k): float(v) for k, v in (signal_closes or {}).items() if v is not None and float(v) > 0
+    }
 
     market: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -598,8 +612,10 @@ def rebalance(
         fee = trade_fee(amount, "sell", cfg)
         cash += amount - fee
         conn.execute(
-            "INSERT INTO trades (date, code, name, side, qty, price, amount, fee, reason) VALUES (?, ?, ?, 'sell', ?, ?, ?, ?, ?)",
-            (as_of, code, pos.get("name"), qty, price, amount, fee, reason),
+            "INSERT INTO trades (date, code, name, side, qty, price, amount, fee, reason, ref_price, signal_close, basis) "
+            "VALUES (?, ?, ?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (as_of, code, pos.get("name"), qty, price, amount, fee, reason,
+             round(float(px), 4), sig_close.get(code), price_basis),
         )
         _deduct_lots(conn, code, as_of, qty)
         if qty >= held:
@@ -703,8 +719,11 @@ def rebalance(
             (code, cand.get("name"), qty, avg_cost, mark, as_of, as_of, clusters.get(code)),
         )
         conn.execute(
-            "INSERT INTO trades (date, code, name, side, qty, price, amount, fee, reason) VALUES (?, ?, ?, 'buy', ?, ?, ?, ?, ?)",
-            (as_of, code, cand.get("name"), qty, price, amount, fee, f"入选排名 {rank.get(code)}，得分 {cand.get('score')}"),
+            "INSERT INTO trades (date, code, name, side, qty, price, amount, fee, reason, ref_price, signal_close, basis) "
+            "VALUES (?, ?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (as_of, code, cand.get("name"), qty, price, amount, fee,
+             f"入选排名 {rank.get(code)}，得分 {cand.get('score')}",
+             round(float(px), 4), sig_close.get(code), price_basis),
         )
         conn.execute(
             "INSERT INTO lots (code, buy_date, qty, remaining, cost_price, trade_id, synthetic) VALUES (?, ?, ?, ?, ?, ?, 0)",
@@ -948,5 +967,199 @@ def render_report(conn: sqlite3.Connection, cfg: Mapping[str, Any]) -> str:
         "风险摘要的 HHI = Σw²、有效持仓 = 1/HHI（按持仓市值占总资产计）。"
     )
     a("- **本账本仅用于验证规则稳定性，不是回测引擎，不构成投资建议。**")
+    a("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 成交质量（A3）：滑点 / 隔夜跳空 / 费用，按日汇总
+# ---------------------------------------------------------------------------
+def _weighted(values: Sequence[tuple[float, float]]) -> float | None:
+    """按权重加权平均：[(值, 权重)]，权重全 0/空返回 None。"""
+    tw = sum(w for _, w in values if w > 0)
+    if tw <= 0:
+        return None
+    return sum(v * w for v, w in values if w > 0) / tw
+
+
+def fill_quality(conn: sqlite3.Connection) -> dict[str, Any]:
+    """成交质量汇总：滑点（成交价 vs 滑点前参考价）、隔夜跳空（信号日收盘 → 参考价）与费用。
+
+    三个成本口径（都按「成本为正」归一，方向已按买/卖翻转）：
+    - 滑点 bps = (成交价 / 参考价 − 1) × 方向 × 10000：买入价更高为正、卖出价更低为正；
+    - 隔夜跳空 bps = (参考价 / 信号日收盘 − 1) × 方向 × 10000：衡量「信号日收盘后才拿到信号、
+      次日开盘才能成交」这段跳空是成本还是收益（同一收盘口径下无意义，会跳过）；
+    - 费用 bps = 费用 / 成交额 × 10000。
+    老账本的成交没有 ref_price / signal_close（列为 NULL）→ 只计入费用，滑点/跳空统计里跳过。
+
+    Returns:
+        {"as_of", "trades", "dated", "gapped", "buy_count", "sell_count", "notional", "fees",
+         "fee_bps", "slip_bps", "slip_cost", "gap_bps", "gap_cost", "friction_total",
+         "by_date": [{date, trades, buys, sells, notional, fees, fee_bps, slip_bps, slip_cost,
+                      gap_bps, gap_cost}]}
+    """
+    rows = conn.execute("SELECT * FROM trades ORDER BY date, id").fetchall()
+    by_date: dict[str, list[Any]] = {}
+
+    tot_notional = 0.0
+    tot_fees = 0.0
+    tot_slip_cost = 0.0
+    tot_gap_cost = 0.0
+    slip_pairs: list[tuple[float, float]] = []
+    gap_pairs: list[tuple[float, float]] = []
+    n_dated = 0
+    n_gapped = 0
+    n_buy = 0
+    n_sell = 0
+
+    def _f(v: Any) -> float | None:
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        return x if math.isfinite(x) else None
+
+    for r in rows:
+        side = str(r["side"] or "")
+        sign = 1.0 if side == "buy" else -1.0
+        qty = _f(r["qty"]) or 0.0
+        price = _f(r["price"])
+        amount = _f(r["amount"]) or 0.0
+        fee = _f(r["fee"]) or 0.0
+        ref = _f(r["ref_price"]) if "ref_price" in r.keys() else None
+        sig = _f(r["signal_close"]) if "signal_close" in r.keys() else None
+        basis = str(r["basis"] or "") if "basis" in r.keys() else ""
+        d = str(r["date"])
+
+        tot_notional += amount
+        tot_fees += fee
+        if side == "buy":
+            n_buy += 1
+        else:
+            n_sell += 1
+        g = by_date.setdefault(d, [0, 0, 0, 0.0, 0.0, [], [], 0.0, 0.0, 0, 0])
+        # [trades, buys, sells, notional, fees, slip_pairs, gap_pairs, slip_cost, gap_cost, dated, gapped]
+        g[0] += 1
+        if side == "buy":
+            g[1] += 1
+        else:
+            g[2] += 1
+        g[3] += amount
+        g[4] += fee
+
+        if price and ref and ref > 0 and price > 0:
+            slip = (price / ref - 1.0) * sign * 10000.0
+            cost = (price - ref) * qty * sign
+            slip_pairs.append((slip, amount))
+            g[5].append((slip, amount))
+            tot_slip_cost += cost
+            g[7] += cost
+            n_dated += 1
+            g[9] += 1
+        if price and ref and ref > 0 and sig and sig > 0 and basis == "open":
+            gap = (ref / sig - 1.0) * sign * 10000.0
+            cost = (ref - sig) * qty * sign
+            gap_pairs.append((gap, amount))
+            g[6].append((gap, amount))
+            tot_gap_cost += cost
+            g[8] += cost
+            n_gapped += 1
+            g[10] += 1
+
+    dates_out: list[dict[str, Any]] = []
+    for d in sorted(by_date):
+        g = by_date[d]
+        d_slip = _weighted(g[5])
+        d_gap = _weighted(g[6])
+        dates_out.append(
+            {
+                "date": d,
+                "trades": g[0],
+                "buys": g[1],
+                "sells": g[2],
+                "notional": round(g[3], 2),
+                "fees": round(g[4], 2),
+                "fee_bps": round(g[4] / g[3] * 10000.0, 2) if g[3] > 0 else None,
+                "slip_bps": None if d_slip is None else round(d_slip, 2),
+                "slip_cost": round(g[7], 2),
+                "gap_bps": None if d_gap is None else round(d_gap, 2),
+                "gap_cost": round(g[8], 2),
+                "dated": g[9],
+                "gapped": g[10],
+            }
+        )
+    slip_all = _weighted(slip_pairs)
+    gap_all = _weighted(gap_pairs)
+    return {
+        "as_of": dates_out[-1]["date"] if dates_out else None,
+        "trades": len(rows),
+        "dated": n_dated,
+        "gapped": n_gapped,
+        "buy_count": n_buy,
+        "sell_count": n_sell,
+        "notional": round(tot_notional, 2),
+        "fees": round(tot_fees, 2),
+        "fee_bps": round(tot_fees / tot_notional * 10000.0, 2) if tot_notional > 0 else None,
+        "slip_bps": None if slip_all is None else round(slip_all, 2),
+        "slip_cost": round(tot_slip_cost, 2),
+        "gap_bps": None if gap_all is None else round(gap_all, 2),
+        "gap_cost": round(tot_gap_cost, 2),
+        "friction_total": round(tot_fees + tot_slip_cost + tot_gap_cost, 2),
+        "by_date": dates_out,
+    }
+
+
+def _bps(x: float | None) -> str:
+    return "—" if x is None else f"{x:+.2f} bp"
+
+
+def render_fill_quality(payload: Mapping[str, Any], generated_at: str | None = None) -> str:
+    """渲染成交质量 Markdown 小报告（总览 + 按日汇总 + 口径/缺口）。"""
+    lines: list[str] = []
+    a = lines.append
+    a(f"# 成交质量 · {payload.get('as_of') or '（暂无成交）'}")
+    a("")
+    a(f"生成时间：{generated_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    a("")
+    if not payload.get("trades"):
+        a("> 账本里还没有成交记录；先执行 `paper rebalance`。")
+        a("")
+        return "\n".join(lines)
+    n = int(payload["trades"])
+    a("## 一、总览")
+    a("")
+    a("| 指标 | 数值 |")
+    a("| --- | ---: |")
+    a(f"| 成交笔数 | {n}（买 {payload.get('buy_count', 0)} / 卖 {payload.get('sell_count', 0)}） |")
+    a(f"| 成交额 | {float(payload.get('notional') or 0):,.0f} |")
+    a(f"| 交易费用 | {float(payload.get('fees') or 0):,.2f}（{_bps(payload.get('fee_bps'))}） |")
+    a(f"| 滑点成本（成交价 vs 参考价） | {_bps(payload.get('slip_bps'))} · {float(payload.get('slip_cost') or 0):,.2f}（{payload.get('dated', 0)}/{n} 笔可算） |")
+    a(f"| 隔夜跳空成本（信号日收盘 → 参考价） | {_bps(payload.get('gap_bps'))} · {float(payload.get('gap_cost') or 0):,.2f}（{payload.get('gapped', 0)}/{n} 笔可算） |")
+    a(f"| 合计摩擦（费用 + 滑点 + 跳空） | {float(payload.get('friction_total') or 0):,.2f} |")
+    a("")
+    a("## 二、按日汇总")
+    a("")
+    a("| 日期 | 笔数（买/卖） | 成交额 | 费用 bps | 滑点 bps | 滑点成本 | 跳空 bps | 跳空成本 |")
+    a("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for row in payload.get("by_date") or []:
+        fee_bps = "—" if row.get("fee_bps") is None else f"{row['fee_bps']:.2f}"
+        a(
+            f"| {row['date']} | {row['trades']}（{row['buys']}/{row['sells']}） | {row['notional']:,.0f} | "
+            f"{fee_bps} | {_bps(row.get('slip_bps'))} | {row.get('slip_cost', 0.0):,.2f} | "
+            f"{_bps(row.get('gap_bps'))} | {row.get('gap_cost', 0.0):,.2f} |"
+        )
+    a("")
+    a("## 三、口径说明")
+    a("")
+    a("- 滑点 bps =（成交价 / 参考价 − 1）× 方向 × 10000，方向：买入 +1、卖出 −1，成本为正；"
+      "参考价是滑点前的执行价（开盘口径 = 开盘价，同收盘口径 = 收盘价）。")
+    a("- 隔夜跳空 bps =（参考价 / 信号日收盘 − 1）× 方向 × 10000：信号在信号日收盘后才有、"
+      "次日开盘才能成交，这段跳空若正数则是成本。只在开盘口径且记录到信号日收盘价时统计；"
+      "同收盘口径天然没有这段成本。")
+    a("- 费用 bps = 费用 / 成交额 × 10000；合计摩擦 = 费用 + 滑点成本 + 隔夜跳空成本（元）。")
+    missing = int(payload.get("trades", 0)) - int(payload.get("dated", 0))
+    if missing > 0:
+        a(f"- 数据缺口：{missing} 笔早期成交早于「成交质量」三列落库，只计入成交额与费用，未计入滑点/跳空统计。")
+    a("- 本报告只看执行质量，不评价选股；**不构成投资建议**。")
     a("")
     return "\n".join(lines)
