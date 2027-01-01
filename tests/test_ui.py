@@ -314,7 +314,7 @@ class TestPayloads(unittest.TestCase):
             self.assertEqual(R["horizons"][0]["role"], "主终点")
             self.assertEqual(R["horizons"][1]["role"], "次要终点")
             gates = {g["key"]: g for g in R["gates"]}
-            self.assertEqual(set(gates), {"ic", "random", "tail", "dsr", "pbo", "kendall", "phase"})
+            self.assertEqual(set(gates), {"ic", "random", "tail", "dsr", "pbo", "subperiod", "train_hold", "kendall", "phase"})
             self.assertFalse(any(g["ready"] for g in gates.values()))
             self.assertIn("还需 9 个交易日", gates["ic"]["detail"])
             self.assertIn("还需 19 个交易日", gates["phase"]["detail"])
@@ -322,6 +322,9 @@ class TestPayloads(unittest.TestCase):
             self.assertIn("还需 9 个交易日", gates["tail"]["detail"])
             self.assertIn("还需 9 个交易日", gates["dsr"]["detail"])
             self.assertIn("还需 31 个交易日", gates["pbo"]["detail"])   # 1 - 32 < 0
+            self.assertFalse(gates["subperiod"]["ready"])   # 1 个快照日 < 2 年度
+            self.assertFalse(gates["train_hold"]["ready"])  # 1 < 12
+            self.assertIn("还需 11 期", gates["train_hold"]["detail"])
 
             plan_path.write_text(json.dumps(_sample_plan(10), ensure_ascii=False), encoding="utf-8")
             R2 = ui.collect(out_dir=out, ledger=Path(td) / "none.db", rules=RULES)["research"]
@@ -333,6 +336,8 @@ class TestPayloads(unittest.TestCase):
             self.assertTrue(g2["tail"]["ready"])
             self.assertTrue(g2["dsr"]["ready"])
             self.assertFalse(g2["pbo"]["ready"])              # 10 < 32
+            self.assertFalse(g2["subperiod"]["ready"])        # 10 < 16（2 年度 × 8 期）
+            self.assertFalse(g2["train_hold"]["ready"])       # 10 < 12
             self.assertIn("可运行 research", g2["ic"]["detail"])
 
             plan_path.write_text("{}", encoding="utf-8")

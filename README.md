@@ -82,7 +82,8 @@ lt-screener/
 ├── config/paper.json          # 模拟账本参数（仓位/费用/缓冲带/滑点/基准/相关性簇/评测门槛）
 ├── config/research_plan.json  # 样本外截面日抽样计划（锚定日/grid/seed/offset，冻结，不随结果改）
 ├── src/lt_screener/
-│   ├── engine.py              # 核心：排雷 → 行业百分位打分 → 趋势过滤（纯函数）
+│   ├── rules.py               # 规则单一路径（B1）：load_rules+schema 校验、权重/维度/进出参数唯一访问器
+│   ├── engine.py              # 核心：排雷 → 行业百分位打分 → 趋势过滤（纯函数）；含 B2 因子数据质量守卫
 │   ├── tencent.py             # 腾讯行情 + 新浪日K回退：限速/时间预算/明确拒绝不重试
 │   ├── fundamentals.py        # AKShare/东财：业绩报表+资产负债表+现金流量表+股息率+上市日期（PIT 公告日）
 │   ├── snapshot.py            # 装配规范化候选行 + 覆盖率闸门
@@ -91,7 +92,7 @@ lt-screener/
 │   ├── paper.py               # 模拟账本：调仓约束/费用/NAV/报告
 │   ├── constraints.py         # 组合约束：相关性簇、单票/单簇上限、HHI/有效持仓
 │   ├── evaluation.py          # 账本评测：gate、前向收益、结算语义、bootstrap CI、walk-forward
-│   ├── research.py            # 研究检验：rank IC+Bonferroni / 随机基线 / 尾部超额 / DSR+PBO / Kendall W / 相位敏感性
+│   ├── research.py            # 研究检验：rank IC+Bonferroni / 随机基线 / 尾部超额 / DSR+PBO / 子区间稳健性 / 训练持有切分 / Kendall W / 相位敏感性
 │   ├── sampling.py            # 样本外截面日抽样：周网格、S20/S60、有效样本 n_eff、功效 required_n、regime 标签
 │   ├── audit.py               # 前视检查 + 逐日对账（账本回放、PIT 公告日、lots 漂移）
 │   ├── notify.py              # 推送：飞书/企微/钉钉/generic webhook + dry-run
@@ -106,7 +107,7 @@ lt-screener/
 │   ├── workflows/weekly.yml   # 周跑：workflow_dispatch（preview/notify 输入）+ schedule 兜底
 │   └── scripts/check_state.py # CI 状态断言：报告存在、观察池非空、快照库行数 ≥ 门槛
 ├── ops/                       # cron_dispatch.mjs + wrangler.toml（Cloudflare Worker 准点触发 workflow_dispatch）
-├── tests/                     # 240 个 unittest
+├── tests/                     # 272 个 unittest（含 rules 单一路径静态守卫）
 ├── data/                      # screener.db、paper.db（运行时生成，不进 git，CI 用 actions/cache）
 └── out/                       # 报告输出
 ```
@@ -177,7 +178,7 @@ lt-screener/
 
 ## 研究检验（`research`）
 
-`python -m lt_screener research` 在**本地快照库**上做六项统计检验，输出 `out/research/研究检验_<最后日期>.md`。六项全部 gate 化：样本不够就打印「⛔ 拒绝出数：…」并告诉你还差多少，不给伪数字。被否掉的口径与待验问题记在 `docs/research_log.md`（证伪台账，借 a-share-quant-sim 的写法）。
+`python -m lt_screener research` 在**本地快照库**上做八项统计检验，输出 `out/research/研究检验_<最后日期>.md`。六项全部 gate 化：样本不够就打印「⛔ 拒绝出数：…」并告诉你还差多少，不给伪数字。被否掉的口径与待验问题记在 `docs/research_log.md`（证伪台账，借 a-share-quant-sim 的写法）。
 
 | 检验 | 门槛 | 输出 |
 | --- | --- | --- |
@@ -185,6 +186,7 @@ lt-screener/
 | 随机权重基线 | ≥ 10 个截面日 | Dirichlet(1) 采 30 组权重（seed 42）top_n 前向超额分布、当前权重分位与 p 值 |
 | 尾部超额（A1） | ≥ 10 个走完窗口的截面日 | 综合分 Top-N 的 H 日前向超额均值 vs 其余股票：n_eff 修正 t/p、正超额天数占比、最好/中位/最差；门槛沿用 `alpha/m`；读法与 IC 互补（IC 看全截面单调性，尾部只看真会买的头部） |
 | DSR / PBO（A2） | 同试验矩阵；PBO 需 ≥ 32 期（16 块 × 每块 ≥ 2 期） | DSR：M 次试验（当前 + 随机权重）的期望最大 Sharpe 基准 SR* 下重算 PSR，`DSR ≥ 0.95` 才算；PBO：CSCV 16 块对称交叉验证，训练最优在测试集掉到中位数以下的比例，`PBO > 0.5` = 选择过程本身在拟合噪声 |
+| 子区间稳健性 / 训练/持有切分（B3） | 试验矩阵 gate（≥ 10 截面日）；年度切分需 ≥2 个完整年度各 ≥8 期；切分需 ≥12 期（各半 ≥6） | 按日历年切开看「是否靠单年撑起平均」；前半寻优（含随机权重）→ 后半盲测同一方案，报衰减比与持有期排名。描述性探针，不单独构成显著性判决 |
 | Kendall W 跨年排名一致性 | ≥ 3 年期、每期 ≥ 5 只 | 带并列修正的 W、chi²、近似 p |
 | 调仓相位敏感性 | ≥ 4 个周期（默认 period=5、holding=20） | 各相位均值/正数、best/worst/spread |
 
@@ -235,7 +237,7 @@ lt-screener/
 | 排除漏斗 | `result.json` | 11 条排除规则命中数条形图（占全市场比例）+ 缺失指标提示 + 口径说明 |
 | 模拟账本 | `data/paper.db` | 初始资金 / 总资产 / 现金 / 持仓市值 / 浮动盈亏 / 净值；持仓明细（成本、现价、盈亏、占比）；净值曲线（≥2 期时画 SVG，1 期给提示）；成交记录、账本事件；公告高危清仓提示 |
 | 公告风险 | `out/alerts/alerts_latest.json` | 公告数 / 命中 / τ / 阈值 / 高危代码；逐代码风险分（0–1 条 + 是否超阈值）；命中公告列表（仅 `http(s)` 链接生成可点击链接） |
-| 研究检验 | `out/research/样本日计划.json` | 锚定日 / 快照日 / m / 独立截面目标（`required_n(0.05, 0.08, m)` = 35）；S20 / S60 计划点数与已落库进度；六项检验的样本门槛状态（IC / 随机基线 / 尾部超额 / DSR / PBO / Kendall W / 相位敏感性，待样本 / 可运行） |
+| 研究检验 | `out/research/样本日计划.json` | 锚定日 / 快照日 / m / 独立截面目标（`required_n(0.05, 0.08, m)` = 35）；S20 / S60 计划点数与已落库进度；八项检验的样本门槛状态（IC / 随机基线 / 尾部超额 / DSR / PBO / 子区间 / 训练持有切分 / Kendall W / 相位敏感性，待样本 / 可运行） |
 
 保真与安全：所有文案、数字口径与原 `report.py` 看板、`paper.py` / `announcements.py` / `sampling.py` 一致；原 `out/<日期>/dashboard.html` 保留不动；数据以 `<script type="application/json">` 内嵌，`<` 转义为 `\u003c`（股票名含 `</script>` 不会提前闭合脚本块）；不嵌入 `meta.source` 的绝对路径；风险公告 URL 仅 `http/https` 可点击；空状态（未建账 / 无 alerts / 无抽样计划）给出对应生成命令，不伪造占位数据。窄屏（≤960px 单列、≤600px 指标两列）自适应；键盘可操作（Tab 切页签、←/→ 切页签、表行回车选择）。
 
@@ -259,7 +261,7 @@ python -m lt_screener serve --intraday 900  # 可选：盘中每 15 分钟预演
 - 财务指标来自东财「业绩报表」汇总口径，与原始财报可能因追溯调整有细微差异；
 - 缺 `商誉/净资产`、`PE/PB 五年分位`、`三年复合增速` 三个维度（免费接口里拿不到整洁的全市场口径，故未纳入配置，避免用估算值凑数）；
 - `股息率` 取东财「最新股息率」，与「近 12 个月实际分红」可能有差异；
-- 打分是样本内相对排名，不是收益预测；`research` 已把 IC / 随机基线 / 尾部超额 / DSR+PBO / Kendall W / 相位敏感性做成可复算的检验，但本地快照库目前只有 1~2 个交易日，六项全部被 gate 拒绝；DSR/PBO 的「试过多少组权重」目前只算了随机权重那一批（M = 1 + n_samples），历史人工试过的权重方案还没入账，DSR 的惩罚是**低估**的；按 `docs/样本外验证_截面日抽取方案.md` 的周度抽样，S20 才 ~12 个截面/年，要 35 个独立截面（≈2.9 年）才够 80% 功效检出 IC=0.05——**「规则是否长期有效」现在没有答案，只能按计划等样本**；
+- 打分是样本内相对排名，不是收益预测；规则参数从 `rules.py` 单一路径取（load_rules 带 schema 校验，run/research/paper/eval 共用 `engine.screen()` 一条评分路径，静态测试守卫防绕开）；因子层有数据质量守卫（方差趋零 / 真实池有效样本过少 → 丢弃并显式记录，绝不静默噪声打分）；`research` 已把 IC / 随机基线 / 尾部超额 / DSR+PBO / 子区间稳健性 / 训练持有切分 / Kendall W / 相位敏感性做成可复算的检验，但本地快照库目前只有 1~2 个交易日，六项全部被 gate 拒绝；DSR/PBO 的「试过多少组权重」目前只算了随机权重那一批（M = 1 + n_samples），历史人工试过的权重方案还没入账，DSR 的惩罚是**低估**的；按 `docs/样本外验证_截面日抽取方案.md` 的周度抽样，S20 才 ~12 个截面/年，要 35 个独立截面（≈2.9 年）才够 80% 功效检出 IC=0.05——**「规则是否长期有效」现在没有答案，只能按计划等样本**；
 - 公告风险分的严重度系数与 τ=14 天是人工设定，未经过历史校准；alerts JSON 超过 `alerts_max_age_days`（默认 7 天）视为过期不自动清仓；
 - 模拟账本只有向前记录：目前从 2026-12-30 建仓 1 期，样本极少，前几周盈亏更多反映市场风格而非规则有效性；`paper eval` 在样本不足时会明确拒绝出数（当前 0 回合、0 个走完窗口）；
 - 相关性簇按 60 日收益单链聚类，只在调仓时对新开仓做上限约束，存量持仓随行情漂移可能临时超过 25%（不强制平仓，下期报告如实展示）；观察池（周报 TOP30）本身**不按行业/簇限制**，只给同簇提示；

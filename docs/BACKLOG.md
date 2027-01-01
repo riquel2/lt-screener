@@ -252,6 +252,34 @@
 
 ---
 
+## 第二轮参考仓库（2027-01-01）：B 档落地记录
+
+来源：`docs/参考仓库评估_第二轮_2027-01-01.md` 第 4 节 B1–B3。借 a-share-quant-sim 的「单一路径 + 证伪文化」与 stock-picker 的「训练寻优 → 持有期盲测」。
+
+### B1 `rules.py` 规则单一路径
+
+- [x] 已完成（2027-01-01）
+- **落地**：新建 `src/lt_screener/rules.py`：`load_rules` 从 engine 迁入并加 **schema 校验**（缺节点 / 维度与指标非法 / 权重非正 / direction 未知 / trend.mode 非法 / output 参数非法，加载时一次性列全问题抛 RuleError）；唯一访问器 `weights / labels / dimensions / trend_cfg / output_cfg / min_coverage / data_quality_cfg`；engine re-export 保持 `from .engine import load_rules` 兼容；cli 的 research 改用 `rules_mod.weights/labels`。
+- **防漂移绊线**（`tests/test_rules.py::TestSinglePathGuard`）：评分原语（`_midrank_percentile / _score_pool / check_exclusions / bisect_*`）只允许出现在 engine.py；cli 里 paper/research 必须 `screen(...)` 出结果；engine 不得自己 `json.loads`。
+- **回归**：`tests/test_rules.py` 19 条（校验 10 + 访问器 3 + 兼容 1 + 单一路径 4 + 真实文件 1）。
+
+### B2 因子层数据质量守卫
+
+- [x] 已完成（2027-01-01）
+- **落地**：`engine.factor_quality(rows, scoring_cfg)`：**方差趋零**（distinct/非缺失 < `scoring.data_quality.min_distinct_ratio`，默认 0.02；a-share-quant-sim 的 `amount=0` 教训——因子全体同值时行业百分位只产出 50 分噪声）+ **有效样本过少**（只在 ≥50 只的真实池子生效，门槛 = min(min_factor_samples=30, max(5, ceil(池×5%)))）；被丢因子经 `score_pool(skip=...)` 从打分剔除、进 `missing_metrics`，并在 `screen(...)` 返回 `data_quality`、`_print_summary` stderr 打 ⚠、`report.render_markdown` 出「因子层数据质量守卫」表。
+- **边界**：全缺失因子由覆盖度/missing 逻辑处理，不归守卫；小池子（demo/单测）天然通过按比率判断的方差趋零，样本量守卫不启用。
+- **回归**：`tests/test_engine.py::TestDataQualityGuard` 6 条（零方差丢弃 + missing_metrics 传递；低样本丢弃；小池不启用；开关关闭；纯函数；报告渲染）。真实池 1229 只候选验证：无因子被误丢、30 只入选。
+
+### B3 子区间稳健性 + 训练/持有切分
+
+- [x] 已完成（2027-01-01）
+- **落地**：`research.subperiod_stability(tm, min_days_per=8)`：试验矩阵当前权重逐期超额按日历年切分，报每年 n/mean/Sharpe/正期数、最好/最差年、极差、负均值年度数；gate 需 ≥2 个完整年度。`research.train_hold_split(tm, hold_ratio=0.5, min_train=6, min_hold=6)`：前半段按均值寻优（含随机权重试验）→ 后半段盲测同一方案，报衰减比 decay = hold/train 与当前权重的持有期排名；两探针与随机基线/DSR/PBO 共用同一 `trial_matrix`。报告新增「五、子区间稳健性与训练/持有切分」，Kendall W → 六、相位 → 七；CLI 打印两行摘要；UI 门槛卡 7 → 9 项。
+- **回归**：`tests/test_research.py` +7 条（年度切分、单年度拒绝、坏 tm、盲测语义、短序列拒绝、evaluate_all 接入 + 渲染）；`tests/test_ui.py` 门槛断言更新。
+
+**测试总数 240 → 272，全过。**
+
+---
+
 ## 16 个参考仓库索引（结论一句话）
 
 | # | 仓库 | 结论 | 证据路径 |

@@ -285,7 +285,7 @@ def _load_alerts(path: str | Path | None) -> dict[str, Any] | None:
 
 
 def _load_research(plan_path: str | Path | None, dims: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """读 `out/research/样本日计划.json`，并算出六项检验当前的样本门槛状态。"""
+    """读 `out/research/样本日计划.json`，并算出八项检验当前的样本门槛状态。"""
     if not plan_path:
         return None
     p = Path(plan_path)
@@ -382,6 +382,21 @@ def _load_research(plan_path: str | Path | None, dims: list[dict[str, Any]]) -> 
         "≥ 32 个走完窗口的截面日（16 块 × 每块 ≥ 2 期）",
         n >= 32,
         f"已有 {n} 个快照日，还需 {32 - n} 个交易日" if n < 32 else "样本门槛已满足，可运行 research 出数",
+    )
+    gate(
+        "subperiod",
+        "子区间稳健性（按年度切分）",
+        "≥ 2 个完整年度（每年度 ≥ 8 期）",
+        year_cnt >= 2 and n >= 16,
+        f"已有 {n} 个快照日 / {year_cnt} 个年度，还需 ≥2 个年度各 ≥8 期" if not (year_cnt >= 2 and n >= 16)
+        else "样本门槛已满足，可运行 research 出数",
+    )
+    gate(
+        "train_hold",
+        "训练/持有切分（前半寻优 → 后半盲测）",
+        "≥ 12 期（训练/持有各 ≥ 6 期）",
+        n >= 12,
+        f"已有 {n} 个快照日，还需 {12 - n} 期" if n < 12 else "样本门槛已满足，可运行 research 出数",
     )
     gate(
         "kendall",
@@ -1303,7 +1318,7 @@ _TEMPLATE = r"""<!DOCTYPE html>
     root.innerHTML = '<div class="stats">' + stats + '</div>' +
       '<div class="card"><div class="card-head"><h2 class="card-title">抽样进度</h2><span class="card-sub">计划生成于 ' +
       esc(R.generated_at || '—') + '</span></div>' + (hz || '<div class="empty"><b>计划里没有 horizon</b></div>') + '</div>' +
-      '<div class="card"><div class="card-head"><h2 class="card-title">六项检验的样本门槛</h2>' +
+      '<div class="card"><div class="card-head"><h2 class="card-title">八项检验的样本门槛</h2>' +
       '<span class="card-sub">样本不足时拒绝出数，不输出伪数字</span></div>' +
       '<div class="table-wrap"><table><thead><tr><th>检验项</th><th>样本门槛</th><th>状态</th><th>说明</th></tr></thead><tbody>' +
       gates + '</tbody></table></div>' +

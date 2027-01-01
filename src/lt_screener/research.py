@@ -770,6 +770,169 @@ def pbo_cscv(
     return base
 
 
+# ---------------------------------------------------------------------------
+# 2d) 子区间稳健性 + 训练/持有切分（B3，借 stock-picker 的方法论）
+# ---------------------------------------------------------------------------
+def subperiod_stability(
+    tm: Mapping[str, Any],
+    *,
+    min_days_per: int = 8,
+) -> dict[str, Any]:
+    """子区间稳健性：把当前权重的逐期超额按**日历年**切开，看是否靠某一年撑起来。
+
+    一份真正有效的信号应该在多数子区间都为正；只靠单年（或单段行情）的平均值
+    是过拟合最常见的样子。数据源是 trial_matrix 的第 0 个试验（当前权重），
+    与随机基线 / DSR / PBO 完全同一口径。
+
+    Args:
+        tm: trial_matrix 的返回（gate_ok 时 dates/trials 有效）。
+        min_days_per: 每个年度至少多少期才参与统计（不足的年份只报 n，不报均值）。
+
+    Returns:
+        {"gate_ok", "refusal", "years", "min_days_per",
+         "by_year": [{year, n, mean, sharpe, positive}], "best_year", "worst_year",
+         "spread"}；spread = 最好年均值 − 最差年均值（跨度越大越像单段行情运气）。
+    """
+    base: dict[str, Any] = {
+        "gate_ok": False,
+        "refusal": None,
+        "min_days_per": int(min_days_per),
+        "years": 0,
+        "by_year": [],
+    }
+    if not tm.get("gate_ok"):
+        base["refusal"] = tm.get("refusal") or "试验矩阵不可用"
+        return base
+    dates: list[str] = list(tm["dates"])
+    series: list[float] = list(tm["trials"][0]["series"])
+
+    by_year: dict[str, list[float]] = {}
+    for d, x in zip(dates, series):
+        by_year.setdefault(str(d)[:4], []).append(float(x))
+    rows: list[dict[str, Any]] = []
+    for y in sorted(by_year):
+        vals = by_year[y]
+        st = _series_stats(vals)
+        rows.append(
+            {
+                "year": y,
+                "n": len(vals),
+                "mean": round(st["mean"], 5),
+                "sharpe": round(st["sharpe"], 3),
+                "positive": sum(1 for x in vals if x > 0),
+                "complete": len(vals) >= int(min_days_per),
+            }
+        )
+    full = [r for r in rows if r["complete"]]
+    base["years"] = len(rows)
+    base["by_year"] = rows
+    if len(rows) < 2:
+        base["refusal"] = f"只覆盖 {len(rows)} 个年度，子区间稳健性至少需要 2 个年度"
+        return base
+    if len(full) < 2:
+        base["refusal"] = (
+            f"完整年度 {len(full)} < 2（每年度至少 {int(min_days_per)} 期）；"
+            "其余年份只列样本量不报均值"
+        )
+        return base
+    means = [r["mean"] for r in full]
+    best = max(full, key=lambda r: r["mean"])
+    worst = min(full, key=lambda r: r["mean"])
+    neg = [r for r in full if r["mean"] <= 0]
+    base.update(
+        {
+            "gate_ok": True,
+            "best_year": best["year"],
+            "worst_year": worst["year"],
+            "spread": round(best["mean"] - worst["mean"], 5),
+            "negative_years": len(neg),
+        }
+    )
+    return base
+
+
+def train_hold_split(
+    tm: Mapping[str, Any],
+    *,
+    hold_ratio: float = 0.5,
+    min_train: int = 6,
+    min_hold: int = 6,
+) -> dict[str, Any]:
+    """训练/持有切分：前半段寻优（选均值最高的权重方案），后半段盲测同一方案。
+
+    借 stock-picker 的「训练寻优 → 持有期盲测」设计：如果「样本内最好的方案」
+    到样本外掉队明显（decay 比率低、甚至为负），说明试验矩阵里的好成绩主要是
+    拟合了前半段的运气。当前权重（试验 0）也给出同口径的对照。
+
+    Args:
+        tm: trial_matrix 的返回。
+        hold_ratio: 持有期占比（0.5 = 对半切）。
+        min_train / min_hold: 训练/持有期各至少多少期，不足拒绝出数。
+
+    Returns:
+        {"gate_ok", "refusal", "n", "train_n", "hold_n", "split_date",
+         "best_name", "best_train_mean", "best_hold_mean", "decay",
+         "current_train_mean", "current_hold_mean", "current_decay",
+         "current_rank_hold"}；decay = hold_mean / train_mean（train_mean ≤ 0 时为 None）。
+    """
+    base: dict[str, Any] = {
+        "gate_ok": False,
+        "refusal": None,
+        "hold_ratio": float(hold_ratio),
+        "n": 0,
+        "train_n": 0,
+        "hold_n": 0,
+    }
+    if not tm.get("gate_ok"):
+        base["refusal"] = tm.get("refusal") or "试验矩阵不可用"
+        return base
+    dates: list[str] = list(tm["dates"])
+    n = len(dates)
+    base["n"] = n
+    k = int(round(n * (1.0 - float(hold_ratio))))
+    k = max(1, min(n - 1, k))
+    train_n, hold_n = k, n - k
+    base["train_n"], base["hold_n"], base["split_date"] = train_n, hold_n, dates[k] if k < n else None
+    if train_n < int(min_train) or hold_n < int(min_hold):
+        base["refusal"] = (
+            f"训练 {train_n} / 持有 {hold_n} 期 < 门槛（各至少 {int(min_train)}/{int(min_hold)}）"
+        )
+        return base
+
+    def _mean(xs: Sequence[float]) -> float:
+        return sum(xs) / len(xs)
+
+    trials = tm["trials"]
+    cur = trials[0]["series"]
+    train_cur, hold_cur = _mean(cur[:k]), _mean(cur[k:])
+    best_i, best_train = 0, float("-inf")
+    for i, t in enumerate(trials):
+        m = _mean(t["series"][:k])
+        if m > best_train:
+            best_i, best_train = i, m
+    bt = trials[best_i]["series"]
+    best_hold = _mean(bt[k:])
+    rank_hold = 1 + sum(
+        1 for t in trials if _mean(t["series"][k:]) > _mean(cur[k:])
+    )
+    base.update(
+        {
+            "gate_ok": True,
+            "n_trials": len(trials),
+            "best_name": trials[best_i]["name"],
+            "best_is_current": best_i == 0,
+            "best_train_mean": round(best_train, 5),
+            "best_hold_mean": round(best_hold, 5),
+            "decay": None if best_train <= 0 else round(best_hold / best_train, 3),
+            "current_train_mean": round(train_cur, 5),
+            "current_hold_mean": round(hold_cur, 5),
+            "current_decay": None if train_cur <= 0 else round(hold_cur / train_cur, 3),
+            "current_rank_hold": rank_hold,
+        }
+    )
+    return base
+
+
 
 # ---------------------------------------------------------------------------
 # 3) Kendall W 跨期排名一致性
@@ -1112,11 +1275,17 @@ def evaluate_all(
         dsr = deflated_sharpe(tm["trials"][0]["series"], trial_srs, n_obs=ne0, alpha=float(alpha))
         mat = [[t["series"][i] for t in tm["trials"]] for i in range(len(day_list))]
         pbo = pbo_cscv(mat, blocks=PBO_BLOCKS)
+        sub = subperiod_stability(tm)
+        th = train_hold_split(tm)
     else:
         dsr = {"gate_ok": False, "refusal": tm.get("refusal") or "试验矩阵不可用"}
         pbo = {"gate_ok": False, "refusal": tm.get("refusal") or "试验矩阵不可用"}
+        sub = {"gate_ok": False, "refusal": tm.get("refusal") or "试验矩阵不可用"}
+        th = {"gate_ok": False, "refusal": tm.get("refusal") or "试验矩阵不可用"}
     dsr["horizon"] = h0
     pbo["horizon"] = h0
+    sub["horizon"] = h0
+    th["horizon"] = h0
 
     # 3) Kendall W：每年取该年最后一个快照的排名
     last_by_year: dict[str, str] = {}
@@ -1153,6 +1322,8 @@ def evaluate_all(
         "tail_excess": te,
         "dsr": dsr,
         "pbo": pbo,
+        "subperiod": sub,
+        "train_hold": th,
         "kendall_w": kw,
         "phase": ph,
     }
@@ -1288,8 +1459,54 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
         a(f"- 判断：{'PBO > 0.5：「挑最好那组权重」这个动作本身就是在拟合噪声' if pbo.get('overfit') else 'PBO ≤ 0.5：未见过拟合证据（样本仍少，只作参考）'}")
     a("")
 
+    sub = payload.get("subperiod") or {}
+    th = payload.get("train_hold") or {}
+    a("## 五、子区间稳健性与训练/持有切分")
+    a("")
+    a("### 按年度切分（当前权重）")
+    a("")
+    if not sub.get("gate_ok") and not sub.get("by_year"):
+        a(f"> ⛔ 拒绝出数：{sub.get('refusal') or '样本不足'}")
+    else:
+        a("| 年度 | 期数 | 平均超额 | Sharpe | 正数期数 | 参与统计 |")
+        a("| --- | ---: | ---: | ---: | ---: | --- |")
+        for row in sub.get("by_year") or []:
+            complete = row.get("complete")
+            a(
+                f"| {row['year']} | {row['n']} | {_pct(row['mean']) if complete else '—'} | "
+                f"{row['sharpe']:+.3f} | {row['positive']} | {'是' if complete else '否（< 门槛）'} |"
+            )
+        a("")
+        if sub.get("gate_ok"):
+            a(
+                f"- 覆盖 {sub['years']} 个年度；最好 {sub['best_year']}、最差 {sub['worst_year']}，"
+                f"年均值极差 **{_pct(sub['spread'])}**；负均值年度 {sub.get('negative_years', 0)} 个。"
+            )
+            a(f"- 判断：{'多数年度为正 → 稳健性尚可' if sub.get('negative_years', 1) == 0 else '存在均值为负的年度 → 平均值被部分区间撑起来的嫌疑，谨慎对待'}")
+        elif sub.get("by_year"):
+            a(f"> ⛔ 统计判定不出：{sub.get('refusal')}")
+    a("")
+    a("### 训练/持有切分（前半寻优 → 后半盲测）")
+    a("")
+    if not th.get("gate_ok"):
+        a(f"> ⛔ 拒绝出数：{th.get('refusal') or '样本不足'}")
+    else:
+        a(f"- {th['n']} 期对半切：训练 {th['train_n']} 期（→ {th['split_date']} 前）· 持有 {th['hold_n']} 期")
+        a(
+            f"- 样本内最好的方案 **{th['best_name']}**（训练均值 {_pct(th['best_train_mean'])}）→ "
+            f"持有期 {_pct(th['best_hold_mean'])}，衰减比 {th['decay'] if th['decay'] is not None else '—'}"
+            + ("（当前权重本身就是样本内最优）" if th.get("best_is_current") else "")
+        )
+        a(
+            f"- 当前权重：训练 {_pct(th['current_train_mean'])} → 持有 {_pct(th['current_hold_mean'])}"
+            f"（衰减比 {th['current_decay'] if th['current_decay'] is not None else '—'}，"
+            f"持有期在全部试验中排第 {th['current_rank_hold']}/{th['n_trials']}）"
+        )
+        a("- 判断：衰减比明显 < 1 或持有期排名大幅下滑 → 样本内成绩主要是拟合运气；两段接近 → 信号有时间稳定性。")
+    a("")
+
     kw = payload.get("kendall_w") or {}
-    a("## 五、Kendall W 跨期排名一致性")
+    a("## 六、Kendall W 跨期排名一致性")
     a("")
     if not kw.get("gate_ok"):
         a(f"> ⛔ 拒绝出数：{kw.get('refusal') or '样本不足'}")
@@ -1299,7 +1516,7 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
     a("")
 
     ph = payload.get("phase") or {}
-    a("## 六、调仓相位敏感性")
+    a("## 七、调仓相位敏感性")
     a("")
     if not ph.get("gate_ok"):
         a(f"> ⛔ 拒绝出数：{ph.get('refusal') or '样本不足'}")
@@ -1326,6 +1543,9 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
       "再按偏度/峰度修正算 PSR；SR 为每期口径、n_obs 可传 n_eff。DSR ≥ 1−alpha（0.95）才算过门槛。")
     a("- PBO：CSCV 把时间轴切成偶数块、枚举对称的训练/测试对拼；训练集最优配置在测试集落到中位数以下的"
       "比例即 PBO，>0.5 视为过拟合证据。块数固定 16，期数不足一次拒绝出数。")
+    a("- 子区间稳健性 / 训练/持有切分（B3）：与随机基线/DSR/PBO 共用同一试验矩阵；"
+      "年度切分看「是否靠单年撑起平均」，训练/持有切分看「样本内最优方案到样本外掉多少」。"
+      "两者都只做描述性探针，不单独构成显著性判决。")
     a("- Kendall W 对未排到的对象给中间平均名次；p 用 Wilson–Hilferty 近似。")
     a("- 调仓相位敏感性：把调仓起始点平移 0..period−1 个交易日重算；相位间极差大说明结果对起始日敏感。")
     a("- **样本不足时一律拒绝出数**；本报告不是收益预测，不构成投资建议。")

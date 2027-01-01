@@ -514,8 +514,8 @@ class TestEvaluateAll(unittest.TestCase):
         self.assertIn("## 四、多重检验", md)
         self.assertIn("DSR", md)
         self.assertIn("PBO", md)
-        self.assertIn("## 五、Kendall W", md)
-        self.assertIn("## 六、调仓相位敏感性", md)
+        self.assertIn("## 六、Kendall W", md)
+        self.assertIn("## 七、调仓相位敏感性", md)
         self.assertIn("PBO ≤ 0.5" if pbo.get("gate_ok") else "期数 24 不足", md)
 
     def test_pbo_outputs_when_enough_periods(self) -> None:
@@ -580,6 +580,88 @@ class TestForwardExcess(unittest.TestCase):
         self.assertEqual(out["2026-12-30"], {})
         with self.assertRaises(research.ResearchError):
             research.forward_excess({}, {}, [], 0)
+
+
+class TestSubperiodAndTrainHold(unittest.TestCase):
+    """B3：子区间稳健性 + 训练/持有切分（与试验矩阵同口径）。"""
+
+    def _tm(self, seed: int = 3, n: int = 60, trials: int = 5, two_years: bool = True) -> dict:
+        """构造 gate_ok 的 trial_matrix 结果；试验 0 稳定为正，其余随机。"""
+        rng = random.Random(seed)
+        dates = [f"2025-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(n // 2)] if two_years else []
+        dates += [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(n - n // 2)] if two_years else                  [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(n)]
+        cur = [0.01 + rng.gauss(0, 0.004) for _ in range(n)]
+        trials_list = [{"name": "current", "weights": {"q": 1.0}, "series": cur}]
+        for i in range(trials - 1):
+            trials_list.append({"name": f"random_{i:02d}", "weights": {"q": 1.0},
+                                "series": [rng.gauss(0, 0.02) for _ in range(n)]})
+        return {"gate_ok": True, "refusal": None, "days": n, "dates": dates, "top_n": 10,
+                "trials": trials_list}
+
+    def test_subperiod_by_year(self) -> None:
+        tm = self._tm()
+        res = research.subperiod_stability(tm, min_days_per=8)
+        self.assertTrue(res["gate_ok"])
+        self.assertEqual(res["years"], 2)
+        ys = {r["year"]: r for r in res["by_year"]}
+        self.assertIn("2025", ys)
+        self.assertIn("2026", ys)
+        self.assertGreaterEqual(ys["2025"]["n"], 8)
+        # 试验 0 是稳定正信号：两年都应为正
+        self.assertGreater(ys["2025"]["mean"], 0)
+        self.assertGreater(ys["2026"]["mean"], 0)
+        self.assertEqual(res.get("negative_years"), 0)
+
+    def test_subperiod_refuses_single_year(self) -> None:
+        tm = self._tm(two_years=False)
+        res = research.subperiod_stability(tm)
+        self.assertFalse(res["gate_ok"])
+        self.assertIn("年度", res["refusal"])
+
+    def test_subperiod_refuses_bad_tm(self) -> None:
+        res = research.subperiod_stability({"gate_ok": False, "refusal": "没数据"})
+        self.assertFalse(res["gate_ok"])
+        self.assertEqual(res["refusal"], "没数据")
+
+    def test_train_hold_best_train_trial_blind_tested(self) -> None:
+        tm = self._tm()
+        res = research.train_hold_split(tm, min_train=6, min_hold=6)
+        self.assertTrue(res["gate_ok"])
+        self.assertEqual(res["n"], 60)
+        self.assertEqual(res["train_n"], res["hold_n"])
+        self.assertIsNotNone(res["split_date"])
+        self.assertEqual(res["n_trials"], 5)
+        # 样本内最优方案是某个具体名字；当前权重是候选之一
+        self.assertIn(res["best_name"], {"current", "random_00", "random_01", "random_02", "random_03"})
+        self.assertIn(res["current_rank_hold"], range(1, 6))
+        # 试验 0 训练均值应接近 0.01（稳定正信号），盲测也接近
+        self.assertGreater(res["current_train_mean"], 0.005)
+        self.assertGreater(res["current_hold_mean"], 0.0)
+
+    def test_train_hold_refuses_short_series(self) -> None:
+        tm = self._tm(n=10)
+        res = research.train_hold_split(tm, min_train=6, min_hold=6)
+        self.assertFalse(res["gate_ok"])
+        self.assertIn("训练", res["refusal"])
+
+    def test_train_hold_refuses_bad_tm(self) -> None:
+        res = research.train_hold_split({"gate_ok": False, "refusal": "没数据"})
+        self.assertFalse(res["gate_ok"])
+
+    def test_evaluate_all_includes_b3_and_render(self) -> None:
+        scores, dims, fwd = _make_panel(n_days=24, n_codes=40)
+        payload = research.evaluate_all(
+            scores, dims, {20: fwd},
+            current_weights={"quality": 30, "growth": 25, "valuation": 30, "shareholder": 15},
+            horizons=(20,), top_n=10, n_samples=8, min_days=10, min_periods=1,
+        )
+        self.assertIn("subperiod", payload)
+        self.assertIn("train_hold", payload)
+        md = research.render_research_report({**payload, "as_of": "2026-01-24", "generated_at": "t"})
+        self.assertIn("## 五、子区间稳健性与训练/持有切分", md)
+        self.assertIn("训练/持有切分", md)
+        self.assertIn("## 六、Kendall W", md)
+        self.assertIn("## 七、调仓相位敏感性", md)
 
 
 if __name__ == "__main__":

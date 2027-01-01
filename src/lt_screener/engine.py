@@ -12,49 +12,19 @@
 
 from __future__ import annotations
 
-import json
 import math
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from .rules import DEFAULT_RULES_PATH, RuleError, data_quality_cfg, load_rules  # noqa: F401  (re-export)
 
 # ---------------------------------------------------------------------------
 # 类型别名
 # ---------------------------------------------------------------------------
 Row = Mapping[str, Any]
 MetricMap = Mapping[str, Any]
-
-
-class RuleError(ValueError):
-    """配置文件非法（缺字段、未知比较符等）。"""
-
-
-# ---------------------------------------------------------------------------
-# 配置加载
-# ---------------------------------------------------------------------------
-def load_rules(path: str | Path) -> dict[str, Any]:
-    """读取并轻量校验 rules.json。
-
-    Args:
-        path: rules.json 路径。
-
-    Returns:
-        解析后的配置字典。
-
-    Raises:
-        RuleError: 文件不是合法 JSON，或缺少 exclude / scoring / trend 节点。
-    """
-    p = Path(path)
-    try:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:  # pragma: no cover - 配置错误直接抛
-        raise RuleError(f"规则文件不是合法 JSON: {p}: {exc}") from exc
-    for key in ("exclude", "scoring", "trend", "output"):
-        if key not in cfg:
-            raise RuleError(f"规则文件缺少节点: {key}")
-    return cfg
 
 
 # ---------------------------------------------------------------------------
@@ -258,15 +228,91 @@ def _score_pool(
     return by_code
 
 
+def factor_quality(
+    rows: Sequence[Row],
+    scoring_cfg: Mapping[str, Any],
+) -> dict[str, Any]:
+    """因子层数据质量守卫（B2）：挑出「打了也白打」的坏因子，显式列出，绝不静默。
+
+    两类判据（借 a-share-quant-sim 的 `amount=0` 教训——因子全体同值时，
+    行业百分位会把它变成 50 分噪声，悄悄污染维度分）：
+    - **方差趋零**：distinct / 非缺失 < `min_distinct_ratio`（默认 0.02，即 5000 只
+      票里不到 100 个不同值——比如上游接口给全 0 的 amount）。按比率判断，
+      小池子天然通过（2 只票里 1 个不同值 ratio=0.5，够不成「趋零」证据）。
+    - **有效样本过少**：非缺失样本数 < 门槛。只在「真实池子」（≥ 50 只）上生效，
+      门槛 = min(`min_factor_samples`（默认 30）, max(5, ceil(池子 × 5%)))；
+      小池子（demo/单测）本身就没有统计意义，只查方差趋零。
+
+    Args:
+        rows: 候选行（与 score_pool 同一池子）。
+        scoring_cfg: rules.json 的 scoring 节点。
+
+    Returns:
+        {"enabled", "min_factor_samples", "min_distinct_ratio", "pool",
+         "dropped": [{field, reason, non_null, distinct, pool}], "fields": 全部参与判定的字段}
+        `min_factor_samples` 为 None 表示池子太小、样本量守卫未启用。
+    """
+    dq = data_quality_cfg(scoring_cfg)
+    pool_size = len(rows)
+    eff_min: int | None = None
+    if pool_size >= 50:
+        eff_min = min(dq["min_factor_samples"], max(5, math.ceil(pool_size * 0.05)))
+    fields: list[str] = []
+    for dim in (scoring_cfg.get("dimensions") or {}).values():
+        for metric in dim.get("metrics", []):
+            f = str(metric["field"])
+            if f not in fields:
+                fields.append(f)
+
+    dropped: list[dict[str, Any]] = []
+    if dq["enabled"]:
+        for fname in fields:
+            vals: list[float] = []
+            for r in rows:
+                v = to_float((r.get("metrics") or {}).get(fname))
+                if v is not None:
+                    vals.append(v)
+            if not vals:
+                continue  # 全缺失由覆盖度/missing 逻辑处理，不算守卫的活
+            reasons: list[str] = []
+            if eff_min is not None and len(vals) < eff_min:
+                reasons.append(f"有效样本 {len(vals)} < 门槛 {eff_min}")
+            distinct = len(set(vals))
+            ratio = distinct / len(vals)
+            if ratio < dq["min_distinct_ratio"]:
+                reasons.append(f"方差趋零（{distinct} 个不同取值 / {len(vals)} 个样本）")
+            if reasons:
+                dropped.append(
+                    {
+                        "field": fname,
+                        "reason": "；".join(reasons),
+                        "non_null": len(vals),
+                        "distinct": distinct,
+                        "pool": pool_size,
+                    }
+                )
+    return {
+        "enabled": dq["enabled"],
+        "min_factor_samples": eff_min,
+        "min_distinct_ratio": dq["min_distinct_ratio"],
+        "pool": pool_size,
+        "dropped": dropped,
+        "fields": fields,
+    }
+
+
 def score_pool(
     rows: Sequence[Row],
     scoring_cfg: Mapping[str, Any],
+    *,
+    skip: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """对已通过排雷的候选池打分。
 
     Args:
         rows: 通过排雷的候选行列表（至少含 code）。
         scoring_cfg: rules.json 的 scoring 节点。
+        skip: 被数据质量守卫判坏的指标字段（这些字段一律视为缺失）。
 
     Returns:
         每行一个 dict：code / score / coverage / dimensions / missing_metrics。
@@ -285,6 +331,9 @@ def score_pool(
             fname = str(metric["field"])
             if fname in metric_scores:
                 # 同一指标出现在多个维度时复用，避免重复计算
+                continue
+            if fname in skip:
+                metric_scores[fname] = {}
                 continue
             metric_scores[fname] = _score_pool(
                 rows, dim, metric, industry_neutral, min_group_size
@@ -392,8 +441,10 @@ def screen(
         else:
             survivors.append(r)
 
-    # --- 第二层：打分 ---
-    scored = score_pool(survivors, scoring_cfg)
+    # --- 第二层：打分（先过 B2 因子数据质量守卫，坏因子显式丢弃） ---
+    data_quality = factor_quality(survivors, scoring_cfg)
+    skip_fields = frozenset(d["field"] for d in data_quality["dropped"])
+    scored = score_pool(survivors, scoring_cfg, skip=skip_fields)
     score_by_code = {s["code"]: s for s in scored}
     row_by_code = {str(r.get("code")): r for r in survivors}
 
@@ -494,6 +545,7 @@ def screen(
             sorted(exclusion_counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ),
         "missing_notes": missing_notes,
+        "data_quality": data_quality,
         "picked": picked,
         "candidates": candidates,
         "rejected": rejected,

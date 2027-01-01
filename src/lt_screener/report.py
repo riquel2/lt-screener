@@ -168,6 +168,18 @@ def render_markdown(result: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
     if missing:
         a("> 数据缺口记录（因字段缺失而无法判定的规则，不误判为命中）：" + "；".join(f"{k} × {v}" for k, v in missing.items()))
         a("")
+    dq = result.get("data_quality") or {}
+    if dq.get("dropped"):
+        a("**因子层数据质量守卫**（B2，坏因子已丢弃、不计入维度分）：")
+        a("")
+        a("| 因子 | 原因 | 有效样本 | 不同取值 | 池子 |")
+        a("| --- | --- | ---: | ---: | ---: |")
+        for d in dq["dropped"]:
+            a(f"| {d['field']} | {d['reason']} | {d['non_null']} | {d['distinct']} | {d['pool']} |")
+        a("")
+        a("> 口径：因子全体同值（方差趋零）或有效样本过少时，行业内百分位只会产出噪声分；"
+          "守卫把它从打分中剔除并在此显式记录，而不是静默污染维度分。")
+        a("")
 
     a("## 五、口径与边界")
     a("")

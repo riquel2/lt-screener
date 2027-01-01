@@ -26,6 +26,7 @@ from . import __version__  # noqa: E402
 from . import paper, trade_calendar  # noqa: E402
 from .demo import build_demo_rows  # noqa: E402
 from .engine import RuleError, load_rules, parse_date, screen, to_float  # noqa: E402
+from . import rules as rules_mod  # noqa: E402
 from .paper import PaperError  # noqa: E402
 from .report import render_html, render_markdown  # noqa: E402
 from .store import connect, latest_date, list_dates, load_snapshot, prev_date, save_snapshot  # noqa: E402
@@ -83,6 +84,10 @@ def write_reports(
 def _print_summary(result: Mapping[str, Any], md_path: Path, html_path: Path) -> None:
     stats = result.get("stats", {})
     print(f"基准日 {result.get('as_of')} | 样本 {stats.get('input')} | 剔除 {stats.get('rejected')} | 入选 {stats.get('picked')}")
+    dq = result.get("data_quality") or {}
+    for d in dq.get("dropped") or []:
+        # B2 因子守卫：坏因子被丢弃必须可见，不允许静默
+        print(f"  [data-quality] ⚠ 因子 {d['field']} 已丢弃：{d['reason']}（池 {d['pool']}）", file=sys.stderr)
     top = result.get("picked", [])[:5]
     for i, r in enumerate(top, 1):
         dims = r.get("dimensions") or {}
@@ -787,7 +792,7 @@ def _build_trade_index(dates: Sequence[str], extra_days: Sequence[Any] | None = 
 
 
 def cmd_research(args: argparse.Namespace) -> int:
-    """六项研究检验：rank IC（+Bonferroni）、随机参数基线、尾部超额、DSR/PBO、Kendall W、调仓相位敏感性。
+    """八项研究检验：rank IC（+Bonferroni）、随机参数基线、尾部超额、DSR/PBO、子区间稳健性、训练/持有切分、Kendall W、调仓相位敏感性。
 
     样本不足时直接拒绝出数（不抓数、不联网），报告里给出「还差多少天」。
     IC 的 t 检验按重叠模型的有效样本 n_eff 计算（探索集 = 全快照日需修正；预注册样本日 n_eff≈n）。
@@ -797,9 +802,8 @@ def cmd_research(args: argparse.Namespace) -> int:
     from . import research, sampling, tencent
 
     rules = load_rules(args.rules)
-    dims_cfg = (rules.get("scoring") or {}).get("dimensions") or {}
-    labels = {k: str(v.get("label") or k) for k, v in dims_cfg.items()}
-    weights = {k: float(v.get("weight", 1)) for k, v in dims_cfg.items()}
+    labels = rules_mod.labels(rules)
+    weights = rules_mod.weights(rules)
 
     horizons = [int(x) for x in str(args.horizons).split(",") if str(x).strip()]
     holding = int(args.holding)
@@ -977,6 +981,21 @@ def cmd_research(args: argparse.Namespace) -> int:
         if pbo_node.get("gate_ok")
         else f"  [PBO] ⛔ 拒绝出数：{pbo_node.get('refusal')}"
     )
+    for name, key in (("子区间稳健性", "subperiod"), ("训练/持有切分", "train_hold")):
+        node = payload[key]
+        if node.get("gate_ok") and key == "subperiod":
+            print(
+                f"  [{name}] ✅ {node['years']} 个年度 · 最好 {node['best_year']} / 最差 {node['worst_year']}"
+                f" · 极差 {node['spread'] * 100:+.2f}% · 负均值年度 {node.get('negative_years', 0)}"
+            )
+        elif node.get("gate_ok"):
+            decay = f"{node['decay']:.2f}" if node.get("decay") is not None else "—"
+            print(
+                f"  [{name}] ✅ 训练 {node['train_n']} / 持有 {node['hold_n']} 期 · 样本内最优 {node['best_name']}"
+                f" → 盲测 {node['best_hold_mean'] * 100:+.2f}%（衰减 {decay}）"
+            )
+        else:
+            print(f"  [{name}] ⛔ 拒绝出数：{node.get('refusal')}")
     print(f"报告: {f}")
     return 0
 
@@ -1043,7 +1062,7 @@ def cmd_sample_plan(args: argparse.Namespace) -> int:
     dims = 0
     if args.rules and Path(args.rules).exists():
         try:
-            dims = len((load_rules(args.rules).get("scoring") or {}).get("dimensions") or {})
+            dims = len(rules_mod.dimensions(load_rules(args.rules)))
         except (OSError, ValueError, RuleError):  # 只为估 m，读不到就按 0
             dims = 0
     horizon_keys = sorted(int(k) for k in plan["horizons"])
@@ -1301,7 +1320,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--today", default=None, help="把哪天当作今天（默认系统日期）")
     pa.set_defaults(func=cmd_audit)
 
-    pres = sub.add_parser("research", help="研究检验：rank IC / 随机基线 / 尾部超额 / DSR+PBO / Kendall W / 相位敏感性")
+    pres = sub.add_parser("research", help="研究检验：rank IC / 随机基线 / 尾部超额 / DSR+PBO / 子区间 / 训练持有切分 / Kendall W / 相位")
     pres.add_argument("--rules", default=str(DEFAULT_RULES), help="选股规则（取维度与权重）")
     pres.add_argument("--db", default=str(DEFAULT_DB), help="快照库路径")
     pres.add_argument("--out", default=str(DEFAULT_OUT), help="输出根目录")

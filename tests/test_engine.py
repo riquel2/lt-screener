@@ -12,6 +12,7 @@ sys.path.insert(0, str(SRC))
 
 from lt_screener.engine import (  # noqa: E402
     check_exclusions,
+    factor_quality,
     load_rules,
     score_pool,
     screen,
@@ -282,6 +283,97 @@ class TestMidrankPercentile(unittest.TestCase):
         from lt_screener.engine import _midrank_percentile
 
         self.assertEqual(_midrank_percentile([], 1.0), 50.0)
+
+
+class TestDataQualityGuard(unittest.TestCase):
+    """B2 因子层数据质量守卫：坏因子显式丢弃，不做静默噪声打分。"""
+
+    def setUp(self) -> None:
+        self.rules = load_rules(RULES_PATH)
+        scoring = self.rules["scoring"]
+        # 只留一个维度一个指标，便于断言
+        self.rules["scoring"] = {
+            **scoring,
+            "dimensions": {
+                "quality": {
+                    "label": "质量",
+                    "weight": 100,
+                    "metrics": [
+                        {"field": "roe", "direction": "high", "weight": 1},
+                        {"field": "dead_factor", "direction": "high", "weight": 2},
+                    ],
+                }
+            },
+        }
+
+    def _rows(self, n: int, roe_by: int = 1, dead: float | None = 1.0) -> list[dict]:
+        rows = []
+        for i in range(n):
+            m = {"roe": float((i % 7) * roe_by + 1), "close_to_ma250": 1.10,
+                 "pe_ttm": 20.0, "pb": 2.0, "gross_margin": 30.0, "net_margin": 10.0,
+                 "debt_ratio": 40.0, "ocf_to_netprofit": 1.0, "revenue_yoy": 10.0,
+                 "profit_yoy": 10.0, "dividend_yield": 2.0}
+            if dead is not None:
+                m["dead_factor"] = dead
+            rows.append({
+                "code": f"{i:06d}", "name": f"股票{i}", "industry": "半导体",
+                "listed_date": "2012-01-01", "metrics": m,
+            })
+        return rows
+
+    def test_zero_variance_factor_dropped_and_recorded(self) -> None:
+        """60 只票里 dead_factor 全是同一个值（模拟 amount=0）：守卫丢弃并记录，roe 正常打分。"""
+        res = screen(self._rows(60), self.rules, "2026-12-30")
+        dq = res["data_quality"]
+        dropped = {d["field"]: d for d in dq["dropped"]}
+        self.assertIn("dead_factor", dropped)
+        self.assertIn("方差趋零", dropped["dead_factor"]["reason"])
+        self.assertEqual(dropped["dead_factor"]["distinct"], 1)
+        # 丢弃后所有候选的 missing_metrics 都包含 dead_factor，roe 得分不受影响
+        self.assertTrue(all("dead_factor" in p["missing_metrics"] for p in res["picked"]))
+        self.assertTrue(all((p["dimensions"] or {}).get("quality") is not None for p in res["picked"]))
+
+    def test_low_sample_factor_dropped_in_real_pool(self) -> None:
+        """≥50 只的真实池子里，只有 3 只票有值的因子按「有效样本过少」丢弃。"""
+        rows = self._rows(60, dead=None)
+        for i in range(3):
+            rows[i]["metrics"]["dead_factor"] = float(i)
+        res = screen(rows, self.rules, "2026-12-30")
+        dropped = {d["field"]: d for d in res["data_quality"]["dropped"]}
+        self.assertIn("dead_factor", dropped)
+        self.assertIn("有效样本", dropped["dead_factor"]["reason"])
+
+    def test_small_pool_only_zero_variance_guard(self) -> None:
+        """小池子（<50 只，demo/单测）不启用样本量守卫，只有方差趋零生效。"""
+        rows = self._rows(6, dead=None)
+        for i in range(2):
+            rows[i]["metrics"]["dead_factor"] = float(i)
+        res = screen(rows, self.rules, "2026-12-30")
+        self.assertEqual([d["field"] for d in res["data_quality"]["dropped"]], [])
+        self.assertIsNone(res["data_quality"]["min_factor_samples"])
+
+    def test_disabled_guard_keeps_everything(self) -> None:
+        cfg = dict(self.rules)
+        cfg["scoring"] = {**self.rules["scoring"], "data_quality": {"enabled": False}}
+        res = screen(self._rows(60), cfg, "2026-12-30")
+        self.assertFalse(res["data_quality"]["enabled"])
+        self.assertEqual(res["data_quality"]["dropped"], [])
+
+    def test_factor_quality_pure_function(self) -> None:
+        rows = self._rows(60)
+        fq = factor_quality(rows, self.rules["scoring"])
+        self.assertEqual({d["field"] for d in fq["dropped"]}, {"dead_factor"})
+        self.assertEqual(fq["pool"], 60)
+        self.assertIn("roe", fq["fields"])
+
+    def test_report_renders_data_quality_section(self) -> None:
+        from lt_screener.report import render_markdown
+
+        res = screen(self._rows(60), self.rules, "2026-12-30")
+        md = render_markdown(res, {"source": "t"})
+        self.assertIn("因子层数据质量守卫", md)
+        self.assertIn("dead_factor", md)
+        self.assertIn("方差趋零", md)
 
 
 if __name__ == "__main__":
