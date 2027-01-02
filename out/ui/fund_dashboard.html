@@ -1,80 +1,395 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>fund_poc 影子组合 v1 基线</title>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>基金影子组合 · 风控观测台 · 2026-12-31</title>
 <style>
-:root { --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --tx:#1c2330; --mut:#6b7686;
- --acc:#1a6fb5; --warn:#b45309; --ok:#1a7f4f; }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--tx);
- font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif; }
-.wrap { max-width:1080px; margin:0 auto; padding:20px 16px 60px; }
-h1 { font-size:20px; margin:8px 0 2px; } h2 { font-size:16px; margin:28px 0 10px;
- border-left:4px solid var(--acc); padding-left:10px; }
-.sub { color:var(--mut); font-size:12px; }
-.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
- gap:10px; margin:16px 0; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:8px;
- padding:12px 14px; }
-.card b { display:block; font-size:22px; }
-.card span { color:var(--mut); font-size:12px; }
-table { width:100%; border-collapse:collapse; background:var(--card);
- border:1px solid var(--line); border-radius:8px; overflow:hidden; font-size:13px; }
-th,td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:left; }
-th { background:#eef1f5; color:var(--mut); font-weight:600; white-space:nowrap; }
-td.detail { color:var(--mut); font-size:12px; word-break:break-all; }
-.note { background:var(--card); border:1px solid var(--line); border-radius:8px;
- padding:12px 16px; font-size:13px; }
-.warn { color:var(--warn); } .ok { color:var(--ok); }
-footer { margin-top:36px; color:var(--mut); font-size:12px; }
-@media(max-width:700px) { table { font-size:12px; } th,td { padding:5px 6px; } }
-</style></head><body><div class="wrap">
-<p style="margin:0 0 10px"><a href="index.html" style="color:var(--acc);font-size:13px;text-decoration:none">← 返回股票观察池看板</a></p>
-<h1>基金影子组合 v1 — 首期基线</h1>
-<div class="sub">快照时间 2027-01-02 21:34:14 ｜ 信号日 2026-12-31 ｜ 入场 2027-01-02（T+1）｜ 首期换手 None ｜ 离线快照，不自动更新</div>
+:root{
+  --bg:#f4f5f8; --surface:#fff; --surface-2:#fafbfc; --ink:#101828; --sub:#5f6b7d;
+  --muted:#98a2b3; --line:#e4e7ec; --line-2:#eef0f4; --accent:#2d4fdb; --accent-soft:#edf1ff;
+  --up:#d92d20; --down:#0f9d70; --warn:#b54708; --warn-soft:#fff4e5;
+  --radius:16px; --shadow:0 1px 2px rgba(16,24,40,.04),0 4px 12px rgba(16,24,40,.04);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1460px;margin:0 auto;padding:24px 28px 48px}
+a{color:var(--accent)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{width:44px;height:44px;border-radius:12px;background:var(--accent);color:#fff;font-size:19px;font-weight:700;display:flex;align-items:center;justify-content:center}
+h1{margin:0;font-size:20px;letter-spacing:-.2px}
+.sub{color:var(--sub);font-size:12.5px;margin:2px 0 0}
+.top-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--sub)}
+.pill{background:var(--accent-soft);color:var(--accent);font-weight:600;padding:5px 11px;border-radius:99px}
+.warn-pill{background:var(--warn-soft);color:var(--warn);font-weight:600;padding:5px 11px;border-radius:99px}
+.tabs{display:flex;gap:4px;margin:18px 0 16px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{appearance:none;border:0;background:transparent;padding:10px 14px 11px;color:var(--sub);font-size:14px;font-weight:500;cursor:pointer;text-decoration:none;white-space:nowrap}
+.tab:hover{color:var(--ink);background:#eef1f6}
+.tab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.stat-row{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow)}
+.stat .k{color:var(--sub);font-size:12.5px}
+.stat .v{font-size:24px;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums}
+.stat .d{color:var(--muted);font-size:11.5px;margin-top:2px}
+.watch-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,.85fr);gap:14px;align-items:start}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+.table-card{padding:14px 14px 6px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.search,.select{padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);font-size:13px}
+.search{flex:1 1 220px;min-width:160px}
+.table-wrap{overflow:auto;max-height:680px;border:1px solid var(--line-2);border-radius:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line-2);white-space:nowrap;font-size:12.5px}
+th{background:#f3f5f9;color:var(--sub);font-weight:600;position:sticky;top:0;z-index:1}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:#f7f9ff}
+tbody tr.sel{background:var(--accent-soft)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.code{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
+.up{color:var(--up);font-weight:600} .down{color:var(--down);font-weight:600}
+.score-cell{min-width:118px}
+.bar-bg{height:6px;background:var(--line-2);border-radius:99px;overflow:hidden;margin-top:4px}
+.bar-fill{height:100%;background:var(--accent);border-radius:99px}
+.detail-card{padding:18px}
+.detail-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;border-bottom:1px solid var(--line-2);padding-bottom:14px}
+.score-big{font-size:38px;font-weight:750;letter-spacing:-1px;color:var(--accent);font-variant-numeric:tabular-nums;line-height:1}
+.score-cap{font-size:11px;color:var(--muted);margin-top:3px}
+.kv{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 12px;margin:14px 0}
+.kv div{border:1px solid var(--line-2);border-radius:9px;padding:7px 9px;background:var(--surface-2)}
+.kv small{display:block;color:var(--muted);font-size:11px}
+.kv b{font-size:13px;font-variant-numeric:tabular-nums}
+.comp{margin:10px 0}
+.comp-row{display:flex;align-items:center;gap:8px;font-size:12px;margin:6px 0}
+.comp-row .lbl{width:74px;color:var(--sub);flex:none}
+.comp-row .track{flex:1;height:8px;background:var(--line-2);border-radius:99px;overflow:hidden}
+.comp-row .fill{height:100%;border-radius:99px;background:var(--accent);display:block}
+.comp-row .val{width:66px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+.note{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 15px;font-size:12.5px;color:var(--sub);margin-top:12px}
+.sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:14px 0}
+.slider{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--surface)}
+.slider label{display:flex;justify-content:space-between;font-size:13px;font-weight:600}
+.slider input{width:100%;margin:10px 0 4px;accent-color:var(--accent)}
+.slider .hint{color:var(--muted);font-size:11.5px}
+.panel[hidden]{display:none}
+footer{margin-top:32px;color:var(--muted);font-size:11.5px;text-align:center}
+@media(max-width:1080px){.watch-grid{grid-template-columns:1fr}.stat-row{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:640px){.wrap{padding:16px 12px}.stat-row{grid-template-columns:repeat(2,1fr)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">基</div>
+      <div>
+        <h1>基金影子组合 · 风控观测台</h1>
+        <p class="sub">PIT 三掩码 · 风控观测分动态计算 · 本地离线生成</p>
+      </div>
+    </div>
+    <div class="top-meta">
+      <span class="pill">信号日 2026-12-31</span>
+      <span class="warn-pill">观测分 ≠ 选基 alpha</span>
+      <a href="index.html" style="text-decoration:none;font-weight:600">← 股票观察池看板</a>
+    </div>
+  </header>
 
-<h2>池与掩码（三掩码缺一不可）</h2>
-<div class="cards">
-<div class="card"><b>31</b><span>影子池（等权 1/31）</span></div>
-<div class="card"><b>48</b><span>回放池（归因掩码）</span></div>
-<div class="card"><b>33</b><span>集中度池（coverage≥0.5）</span></div>
-<div class="card"><b>2</b><span>PIT 剔除（017419 清盘 / 024483 滞后）</span></div>
-<div class="card"><b>50</b><span>批量验证全集</span></div>
+  <nav class="tabs" role="tablist" aria-label="基金看板分区">
+    <button class="tab" id="tab-pool" role="tab" type="button" data-tab="pool" aria-selected="true">观测池</button>
+    <button class="tab" id="tab-cov" role="tab" type="button" data-tab="cov" aria-selected="false" tabindex="-1">覆盖率分流</button>
+    <button class="tab" id="tab-res" role="tab" type="button" data-tab="res" aria-selected="false" tabindex="-1">复权归因</button>
+    <button class="tab" id="tab-reg" role="tab" type="button" data-tab="reg" aria-selected="false" tabindex="-1">生命周期</button>
+    <button class="tab" id="tab-score" role="tab" type="button" data-tab="score" aria-selected="false" tabindex="-1">评分口径</button>
+  </nav>
+
+  <main>
+    <noscript><div class="note"><b>需要启用 JavaScript</b>：数据内嵌在页面中，由脚本动态计算风控观测分与排序。</div></noscript>
+
+    <section id="panel-pool" class="panel" role="tabpanel" aria-labelledby="tab-pool">
+      <div id="stats" class="stat-row"></div>
+      <div class="watch-grid">
+        <div class="card table-card">
+          <div class="toolbar">
+            <input id="q" class="search" type="search" placeholder="搜索代码 / 名称" autocomplete="off" aria-label="搜索基金" />
+            <select id="scope" class="select" aria-label="观测范围">
+              <option value="pool">仅影子池（31 只）</option>
+              <option value="all">全部验证样本（50 只）</option>
+            </select>
+            <select id="sort" class="select" aria-label="排序方式">
+              <option value="score">按风控观测分 ↓</option>
+              <option value="coverage">按覆盖率 ↓</option>
+              <option value="top5">按 Top5 集中度 ↑</option>
+              <option value="mom">按规模变动幅度 ↓</option>
+              <option value="scale">按规模(亿) ↓</option>
+              <option value="code">按代码 ↑</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th class="num" style="width:40px">#</th><th>基金</th><th style="width:130px">风控观测分</th>
+                <th class="num">覆盖率</th><th class="num">Top5</th><th class="num">规模(亿)</th>
+                <th class="num">份额变动</th><th>风险提示</th>
+              </tr></thead>
+              <tbody id="pool-body"></tbody>
+            </table>
+          </div>
+          <div id="pool-note" class="note"></div>
+        </div>
+        <aside id="detail" class="card detail-card"></aside>
+      </div>
+      <div class="note">
+        <b>回放冒烟（仅管线验证，非选基信号）</b>：<span id="smoke"></span>
+      </div>
+    </section>
+
+    <section id="panel-cov" class="panel" role="tabpanel" aria-labelledby="tab-cov" hidden>
+      <div class="card table-card">
+        <div class="toolbar"><span style="color:var(--sub);font-size:12.5px">50 只预注册分流口径：coverage≥0.5 进集中度池；0&lt;cov&lt;0.5 降权；cov=0 剔除；无持仓数据单列</span></div>
+        <div class="table-wrap">
+          <table><thead><tr><th>代码</th><th>名称</th><th class="num">覆盖率</th><th>分流</th><th class="num">最大连续缺失期</th><th>告警</th></tr></thead>
+          <tbody id="cov-body"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-res" class="panel" role="tabpanel" aria-labelledby="tab-res" hidden>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table><thead><tr><th>代码</th><th>名称</th><th>归因桶</th><th>明细</th></tr></thead>
+          <tbody id="res-body"></tbody></table>
+        </div>
+      </div>
+      <div class="note" id="known-note"></div>
+    </section>
+
+    <section id="panel-reg" class="panel" role="tabpanel" aria-labelledby="tab-reg" hidden>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table><thead><tr><th>代码</th><th>名称</th><th>事件</th><th>事件日</th><th>转换基准日</th><th>吸收方</th></tr></thead>
+          <tbody id="reg-body"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-score" class="panel" role="tabpanel" aria-labelledby="tab-score" hidden>
+      <div class="card" style="padding:18px">
+        <h2 style="font-size:16px;margin:0 0 6px">风控观测分 · 透明公式</h2>
+        <p style="color:var(--sub);font-size:13px;margin:0">
+          总分 = Σ(权重 × 分项达成率) / Σ权重 × 100。每项达成率在 0–1 之间，缺数据记 0；
+          调整下方滑块后，观测池表格、排序与详情会即时重算。<b>此分只衡量数据质量与风控状态，不是选基收益预测，也不用于调权。</b>
+        </p>
+        <div id="sliders" class="sliders"></div>
+        <div class="note" style="margin-top:6px">
+          <div>· <b>覆盖率</b>：coverage_rate（全量持仓非截断期占比），直接作为达成率。</div>
+          <div>· <b>集中度</b>：clamp(1 − Top5合计 / 70%)，70% 告警线以上记 0；越分散越高。</div>
+          <div>· <b>规模稳定</b>：clamp(1 − |规模季度环比| / 50%)，命中 review_needed / liquidation_collapse 或环比缺数据记 0。</div>
+          <div>· <b>复权质量</b>：clean=1，known_vendor_error=0.8（已归档错报），residual_review=0.6，其余（折算机制不可验证/合并停牌 ETF）=0。</div>
+          <div>· <b>PIT 状态</b>：宇宙表 as_of(信号日) = active 记 1，snapshot_lag / delisted_before 记 0。</div>
+        </div>
+      </div>
+      <div class="note">
+        <b>评估纪律</b>：影子组合等权 1/31，首期换手 None；满 2–4 季度按红线 1–4 裁决，不因单季盈亏破例。
+        换手/集中度只走 holdings_guard 真全量入口；规模/申赎反身性惩罚项先作风控惩罚，不进选基因子。
+        历史 PIT 以前瞻累积快照/规模台账为准（勿重跑历史）。
+      </div>
+    </section>
+
+    <footer>fund_poc 交互式单文件看板 ｜ 由 scripts/fund_ui.py 生成 ｜ CSS/JS/数据全内嵌，零外部请求 ｜ 快照时间 2027-01-02 21:34:14</footer>
+  </main>
 </div>
-<div class="note">PIT 实例：<b>017419</b> 清盘但 coverage=100% 且归因 clean，前两掩码拦不住，只有宇宙表 PIT 剔除——回放池 ∩ 集中度池 ∩ PIT active。</div>
 
-<h2>回放冒烟（2019-01 → 2026-12，<span class="warn">仅管线验证，非选基信号</span>）</h2>
-<div class="cards">
-<div class="card"><b>+82.3pp</b><span>区间超额 vs 沪深300</span></div>
-<div class="card"><b>114.7% / 32.4%</b><span>组合 / 基准区间收益</span></div>
-<div class="card"><b>-44.1%</b><span>组合最大回撤（基准 -45.6%）</span></div>
-<div class="card"><b>62%</b><span>月度胜率（相关 0.90）</span></div>
-</div>
+<script type="application/json" id="data">{"meta":{"fetched_at":"2027-01-02 21:34:14","rows":32284,"source":"akshare 1.21.9 fund_name_em()"},"signal_date":"2026-12-31","funds":[{"code":"000017","name":"财通可持续混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":57,"top5":0.339,"hhi":0.0474,"scale_yi":3.88,"mom_pct":-42.53,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000020","name":"景顺长城品质投资混合A","in_pool":false,"weight":null,"coverage":0.455,"bucket":"downweight","max_missing":6.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":4.7,"mom_pct":-17.87,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000021","name":"华夏优势增长混合","in_pool":false,"weight":null,"coverage":0.0,"bucket":"excluded_concentration","max_missing":11.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":54.31,"mom_pct":-28.45,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000031","name":"华夏复兴混合A","in_pool":true,"weight":0.032258,"coverage":0.727,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":59,"top5":0.385,"hhi":0.0476,"scale_yi":14.34,"mom_pct":-8.7,"anomaly":"","attribution":"known_vendor_error","res_detail":"archived: 华夏回报2号：2020-07-29 日增长率 3.2782 vs 复权 4.91，东财单日错报","pit_status":"active","quarter":"2026-09-30"},{"code":"000039","name":"农银高增长混合","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":38,"top5":0.249,"hhi":0.03,"scale_yi":3.56,"mom_pct":-29.1,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000057","name":"中银消费主题混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":35,"top5":0.237,"hhi":0.0261,"scale_yi":0.21,"mom_pct":-8.34,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=2 buildup_exception=0 max_pp=0.06344683544303997 sample=[{'净值日期': Timestamp('2017-12-31 00:00:00'), '单位净值': 1.","pit_status":"active","quarter":"2026-09-30"},{"code":"000061","name":"华夏盛世混合","in_pool":false,"weight":null,"coverage":0.273,"bucket":"downweight","max_missing":7.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":9.81,"mom_pct":-29.16,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=2 buildup_exception=0 max_pp=0.18867924528301883 sample=[{'净值日期': Timestamp('2018-12-31 00:00:00'), '单位净值': 0.","pit_status":"active","quarter":"2026-09-30"},{"code":"000066","name":"诺安鸿鑫混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":35,"top5":0.276,"hhi":0.0327,"scale_yi":0.58,"mom_pct":-26.83,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000083","name":"汇添富消费行业混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":76,"top5":0.376,"hhi":0.0401,"scale_yi":61.27,"mom_pct":2.94,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000117","name":"广发轮动配置混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":94,"top5":0.268,"hhi":0.0261,"scale_yi":2.73,"mom_pct":15.12,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000120","name":"中银美丽中国混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":33,"top5":0.398,"hhi":0.0504,"scale_yi":0.24,"mom_pct":-30.58,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000124","name":"华宝服务优选混合","in_pool":true,"weight":0.032258,"coverage":0.727,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":59,"top5":0.443,"hhi":0.0544,"scale_yi":3.42,"mom_pct":0.78,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000127","name":"农银行业领先混合","in_pool":true,"weight":0.032258,"coverage":0.727,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":28,"top5":0.31,"hhi":0.0295,"scale_yi":5.4,"mom_pct":-12.79,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000172","name":"华泰柏瑞量化增强混合A","in_pool":false,"weight":null,"coverage":0.0,"bucket":"excluded_concentration","max_missing":11.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":9.13,"mom_pct":-15.39,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000173","name":"汇添富美丽30混合A","in_pool":true,"weight":0.032258,"coverage":0.636,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":73,"top5":0.298,"hhi":0.0373,"scale_yi":9.19,"mom_pct":-30.25,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000199","name":"国泰量化策略收益混合A","in_pool":false,"weight":null,"coverage":0.091,"bucket":"downweight","max_missing":8.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":3.64,"mom_pct":12.0,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=4 buildup_exception=0 max_pp=0.08510638297872797 sample=[{'净值日期': Timestamp('2017-12-31 00:00:00'), '单位净值': 1.","pit_status":"active","quarter":"2026-09-30"},{"code":"000209","name":"中信保诚新兴产业混合A","in_pool":false,"weight":null,"coverage":0.455,"bucket":"downweight","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":13.25,"mom_pct":-16.5,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000220","name":"富国医疗保健行业混合A","in_pool":true,"weight":0.032258,"coverage":0.909,"bucket":"shadow_pool","max_missing":1.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":82,"top5":0.379,"hhi":0.0491,"scale_yi":6.91,"mom_pct":4.27,"anomaly":"","attribution":"known_vendor_error","res_detail":"archived: 中欧新蓝筹A：2013-11-07 日增长率报 0 vs 复权 -1.71，东财单日错报","pit_status":"active","quarter":"2026-09-30"},{"code":"000251","name":"工银金融地产混合A","in_pool":false,"weight":null,"coverage":0.364,"bucket":"downweight","max_missing":7.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":6.83,"mom_pct":-26.85,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000263","name":"工银信息产业混合A","in_pool":false,"weight":null,"coverage":0.455,"bucket":"downweight","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":7.74,"mom_pct":-40.42,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000294","name":"华安生态优先混合A","in_pool":true,"weight":0.032258,"coverage":0.545,"bucket":"shadow_pool","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":51,"top5":0.262,"hhi":0.0322,"scale_yi":5.42,"mom_pct":-37.31,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=2 buildup_exception=1 max_pp=0.10010010010010895 sample=[{'净值日期': Timestamp('2018-12-31 00:00:00'), '单位净值': 1.","pit_status":"active","quarter":"2026-09-30"},{"code":"000308","name":"建信创新中国混合","in_pool":true,"weight":0.032258,"coverage":0.909,"bucket":"shadow_pool","max_missing":1.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":34,"top5":0.342,"hhi":0.0383,"scale_yi":3.57,"mom_pct":-31.74,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000327","name":"南方潜力新蓝筹混合A","in_pool":false,"weight":null,"coverage":0.455,"bucket":"downweight","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":4.35,"mom_pct":-23.98,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000339","name":"长城医疗保健混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":67,"top5":0.324,"hhi":0.032,"scale_yi":2.26,"mom_pct":-2.71,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000354","name":"长盛城镇化主题混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":52,"top5":0.369,"hhi":0.0499,"scale_yi":3.3,"mom_pct":-40.59,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000432","name":"中银优秀企业混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":23,"top5":0.407,"hhi":0.0511,"scale_yi":0.11,"mom_pct":-10.83,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=1 buildup_exception=0 max_pp=0.0635892744479577 sample=[{'净值日期': Timestamp('2017-01-03 00:00:00'), '单位净值': 1.5","pit_status":"active","quarter":"2026-09-30"},{"code":"000452","name":"南方医药保健混合A","in_pool":true,"weight":0.032258,"coverage":0.727,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":76,"top5":0.359,"hhi":0.0438,"scale_yi":18.05,"mom_pct":4.68,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000522","name":"华润元大信息传媒科技混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":16,"top5":0.35,"hhi":0.0506,"scale_yi":2.15,"mom_pct":-30.0,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000532","name":"景顺长城优势企业混合A","in_pool":true,"weight":0.032258,"coverage":0.727,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":45,"top5":0.262,"hhi":0.031,"scale_yi":1.12,"mom_pct":2.32,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=2 buildup_exception=0 max_pp=0.06872852233678062 sample=[{'净值日期': Timestamp('2018-12-31 00:00:00'), '单位净值': 1.","pit_status":"active","quarter":"2026-09-30"},{"code":"000547","name":"建信健康民生混合A","in_pool":true,"weight":0.032258,"coverage":0.909,"bucket":"shadow_pool","max_missing":1.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":61,"top5":0.253,"hhi":0.0246,"scale_yi":1.91,"mom_pct":-36.46,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000550","name":"广发新动力混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":65,"top5":0.293,"hhi":0.0407,"scale_yi":1.98,"mom_pct":-9.49,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000551","name":"中信保诚幸福消费混合A","in_pool":true,"weight":0.032258,"coverage":0.636,"bucket":"shadow_pool","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":70,"top5":0.27,"hhi":0.0347,"scale_yi":0.14,"mom_pct":9.62,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=4 buildup_exception=8 max_pp=0.29970029970030065 sample=[{'净值日期': Timestamp('2018-12-31 00:00:00'), '单位净值': 1.","pit_status":"active","quarter":"2026-09-30"},{"code":"000589","name":"光大银发商机混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":71,"top5":0.346,"hhi":0.0365,"scale_yi":0.59,"mom_pct":-4.96,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000591","name":"中银健康生活混合A","in_pool":true,"weight":0.032258,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":54,"top5":0.336,"hhi":0.0403,"scale_yi":0.6,"mom_pct":-16.4,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000601","name":"华宝创新优选混合","in_pool":true,"weight":0.032258,"coverage":0.545,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":71,"top5":0.35,"hhi":0.0362,"scale_yi":5.68,"mom_pct":-28.71,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"000612","name":"华宝生态中国混合A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":1.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":46,"top5":0.468,"hhi":0.0617,"scale_yi":3.41,"mom_pct":-33.95,"anomaly":"","attribution":"residual_review","res_detail":"hard_fail=2 buildup_exception=2 max_pp=0.09999999999998899 sample=[{'净值日期': Timestamp('2019-06-30 00:00:00'), '单位净值': 1.","pit_status":"active","quarter":"2026-09-30"},{"code":"002001","name":"华夏回报混合A","in_pool":false,"weight":null,"coverage":0.091,"bucket":"downweight","max_missing":8.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":75.79,"mom_pct":-9.07,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"010850","name":"海富通富利三个月持有A","in_pool":false,"weight":null,"coverage":0.0,"bucket":"excluded_concentration","max_missing":8.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":0.16,"mom_pct":-1.0,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"delisted_before","quarter":"2025-12-31"},{"code":"017419","name":"华商创新医疗混合","in_pool":false,"weight":null,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":0.26,"mom_pct":null,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"delisted_before","quarter":"2025-12-29"},{"code":"023331","name":"华富中证A500指数A","in_pool":false,"weight":null,"coverage":0.0,"bucket":"excluded_concentration","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":0.12,"mom_pct":-17.1,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"snapshot_lag","quarter":"2026-09-30"},{"code":"024483","name":"东吴裕盈平衡混合A","in_pool":false,"weight":null,"coverage":1.0,"bucket":"shadow_pool","max_missing":0.0,"alert":"-","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":0.21,"mom_pct":6.06,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"snapshot_lag","quarter":"2026-09-30"},{"code":"070002","name":"嘉实增长混合A","in_pool":true,"weight":0.032258,"coverage":0.545,"bucket":"shadow_pool","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":52,"top5":0.28,"hhi":0.0281,"scale_yi":21.61,"mom_pct":-16.63,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"110022","name":"易方达消费行业股票A","in_pool":true,"weight":0.032258,"coverage":0.818,"bucket":"shadow_pool","max_missing":1.0,"alert":"-","latest_full_period":"2026年2季度股票投资明细","n_stocks":48,"top5":0.434,"hhi":0.0542,"scale_yi":101.09,"mom_pct":4.15,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"160505","name":"博时主题行业混合(LOF)","in_pool":false,"weight":null,"coverage":0.0,"bucket":"excluded_concentration","max_missing":11.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":37.93,"mom_pct":-9.41,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"161005","name":"富国天惠成长混合(LOF)A","in_pool":false,"weight":null,"coverage":0.0,"bucket":"excluded_concentration","max_missing":11.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":157.57,"mom_pct":-14.35,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"162413","name":"华宝中证1000指数","in_pool":false,"weight":null,"coverage":0.125,"bucket":"downweight","max_missing":7.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":0.25,"mom_pct":-18.63,"anomaly":"","attribution":"split_mechanism_unverified","res_detail":"skipped_splits=['2015-07-06', '2015-12-15', '2016-12-15', '2018-12-14', '2019-12-13']","pit_status":"delisted_before","quarter":"2025-01-16"},{"code":"163402","name":"兴全趋势投资混合(LOF)A","in_pool":false,"weight":null,"coverage":0.455,"bucket":"downweight","max_missing":4.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":116.03,"mom_pct":-22.37,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"260108","name":"景顺长城新兴成长混合A","in_pool":true,"weight":0.032258,"coverage":0.727,"bucket":"shadow_pool","max_missing":2.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":45,"top5":0.408,"hhi":0.0468,"scale_yi":109.47,"mom_pct":2.16,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"},{"code":"510820","name":"上海改革ETF","in_pool":false,"weight":null,"coverage":null,"bucket":"excluded_no_holdings","max_missing":null,"alert":"NO_HOLDINGS_DATA","latest_full_period":"","n_stocks":null,"top5":null,"hhi":null,"scale_yi":43.58,"mom_pct":2.5,"anomaly":"","attribution":"merger_suspension_etf","res_detail":"合并摘牌基金：合并操作期暂停估值+ETF 日增长率披露大量报 0，V2 不适用","pit_status":"delisted_before","quarter":"2019-07-02"},{"code":"519069","name":"汇添富价值精选混合A","in_pool":true,"weight":0.032258,"coverage":0.545,"bucket":"shadow_pool","max_missing":3.0,"alert":"FULL_PERIOD_DROUGHT","latest_full_period":"2026年2季度股票投资明细","n_stocks":55,"top5":0.301,"hhi":0.038,"scale_yi":64.97,"mom_pct":-15.19,"anomaly":"","attribution":"clean","res_detail":"","pit_status":"active","quarter":"2026-09-30"}],"pool_size":31,"replay_size":50,"conc_size":33,"pit_excluded":2,"universe_size":50,"smoke":{"excess_pp":82.3,"port_ret":114.7,"bench_ret":32.4,"mdd":-44.1,"bench_mdd":-45.6,"win_rate":62,"corr":0.9,"period":"2019-01 → 2026-12"},"ledger":{"rows":255,"funds":51,"review":14,"collapse":1,"quarters":21},"known":[{"code":"000031","date":"2020-07-29","delta":"1.64pp","note":"华夏复兴混合A，东财单日错报"},{"code":"000220","date":"2013-11-07","delta":"1.71pp","note":"富国医疗保健行业混合A，日增长率报 0"}],"reg":[{"code":"017419","name":"华商创新医疗混合","event_type":"清盘","event_date":"2025-12-19","evidence_url":"https://fund.eastmoney.com/gonggao/017419,AN202601201818136725.html","evidence_date":"2026-01-20","added_at":"2027-01-02","source":"人工检索-东财清算报告"},{"code":"010850","name":"海富通富利三个月持有A","event_type":"清盘","event_date":"2025-12-17","evidence_url":"http://eid.csrc.gov.cn/fund/disclose/instance_show_pdf_id.do?instanceid=1414933","evidence_date":"2026-01-20","added_at":"2027-01-02","source":"人工检索-证监会清算报告"},{"code":"023331","name":"华富中证A500指数A","event_type":"清盘","event_date":"2026-12-11","evidence_url":"https://fund.eastmoney.com/gonggao/023331,AN202612121832647165.html","evidence_date":"2026-12-12","added_at":"2027-01-02","source":"人工检索-东财清盘公告"},{"code":"023332","name":"华富中证A500指数C","event_type":"清盘","event_date":"2026-12-11","evidence_url":"https://fund.eastmoney.com/gonggao/023332,AN202612121832647165.html","evidence_date":"2026-12-12","added_at":"2027-01-02","source":"人工检索-东财清盘公告"},{"code":"024483","name":"东吴裕盈平衡混合A","event_type":"清盘","event_date":"2026-12-22","evidence_url":"https://fund.eastmoney.com/gonggao/024483,AN202612241833066760.html","evidence_date":"2026-12-24","added_at":"2027-01-02","source":"人工检索-东财清盘公告"},{"code":"510820","name":"上海改革ETF","event_type":"合并","event_date":"2019-08-19","conversion_date":"2019-08-19","resolution_effective_date":"2019-07-09","delist_date":"2019-08-20","absorbing_code":"510900","evidence_url":"https://www.sse.com.cn/disclosure/fund/announcement/c/2019-08-14/510820_20190815_2.pdf","evidence_date":"2019-08-15","added_at":"2027-01-02","source":"人工检索-上交所终止上市公告"},{"code":"162413","name":"华宝中证1000指数","event_type":"清盘","event_date":"2025-01-09","evidence_url":"https://data.eastmoney.com/notices/detail/08456/AN202502141643088311.html","evidence_date":"2025-01-09","added_at":"2027-01-02","source":"人工检索-东财终止业务公告/清算报告"}],"weights":{"coverage":25,"concentration":20,"scale":20,"residual":20,"pit":15}}</script>
+<script>
+(function(){
+  'use strict';
+  var D = JSON.parse(document.getElementById('data').textContent);
+  var W = Object.assign({}, D.weights);
+  var KEYS = ['coverage','concentration','scale','residual','pit'];
+  var LABEL = {coverage:'覆盖率',concentration:'集中度',scale:'规模稳定',residual:'复权质量',pit:'PIT 状态'};
+  var SORT = 'score', SCOPE = 'pool', QUERY = '', SELECTED = null;
+  var BUCKET = {shadow_pool:'进影子池',downweight:'降权',excluded_concentration:'剔除集中度池',excluded_no_holdings:'无持仓数据剔除'};
 
-<h2>入选名单（31 只，集中度/规模观测）</h2>
-<table><thead><tr><th>代码</th><th>名称</th><th>权重</th><th>最新全量期</th>
-<th>Top5 合计</th><th>HHI</th><th>规模(亿)</th><th>份额变动</th><th>异常</th></tr></thead>
-<tbody><tr><td>000017</td><td>财通可持续混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>34%</td><td>0.0474</td><td>3.88</td><td>-42.5%</td><td>-</td></tr><tr><td>000031</td><td>华夏复兴混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>38%</td><td>0.0476</td><td>14.34</td><td>-8.7%</td><td>-</td></tr><tr><td>000039</td><td>农银高增长混合</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>25%</td><td>0.03</td><td>3.56</td><td>-29.1%</td><td>-</td></tr><tr><td>000057</td><td>中银消费主题混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>24%</td><td>0.0261</td><td>0.21</td><td>-8.3%</td><td>-</td></tr><tr><td>000066</td><td>诺安鸿鑫混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>28%</td><td>0.0327</td><td>0.58</td><td>-26.8%</td><td>-</td></tr><tr><td>000083</td><td>汇添富消费行业混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>38%</td><td>0.0401</td><td>61.27</td><td>+2.9%</td><td>-</td></tr><tr><td>000117</td><td>广发轮动配置混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>27%</td><td>0.0261</td><td>2.73</td><td>+15.1%</td><td>-</td></tr><tr><td>000120</td><td>中银美丽中国混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>40%</td><td>0.0504</td><td>0.24</td><td>-30.6%</td><td>-</td></tr><tr><td>000124</td><td>华宝服务优选混合</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>44%</td><td>0.0544</td><td>3.42</td><td>+0.8%</td><td>-</td></tr><tr><td>000127</td><td>农银行业领先混合</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>31%</td><td>0.0295</td><td>5.4</td><td>-12.8%</td><td>-</td></tr><tr><td>000173</td><td>汇添富美丽30混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>30%</td><td>0.0373</td><td>9.19</td><td>-30.2%</td><td>-</td></tr><tr><td>000220</td><td>富国医疗保健行业混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>38%</td><td>0.0491</td><td>6.91</td><td>+4.3%</td><td>-</td></tr><tr><td>000294</td><td>华安生态优先混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>26%</td><td>0.0322</td><td>5.42</td><td>-37.3%</td><td>-</td></tr><tr><td>000308</td><td>建信创新中国混合</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>34%</td><td>0.0383</td><td>3.57</td><td>-31.7%</td><td>-</td></tr><tr><td>000339</td><td>长城医疗保健混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>32%</td><td>0.032</td><td>2.26</td><td>-2.7%</td><td>-</td></tr><tr><td>000354</td><td>长盛城镇化主题混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>37%</td><td>0.0499</td><td>3.3</td><td>-40.6%</td><td>-</td></tr><tr><td>000432</td><td>中银优秀企业混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>41%</td><td>0.0511</td><td>0.11</td><td>-10.8%</td><td>-</td></tr><tr><td>000452</td><td>南方医药保健混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>36%</td><td>0.0438</td><td>18.05</td><td>+4.7%</td><td>-</td></tr><tr><td>000522</td><td>华润元大信息传媒科技混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>35%</td><td>0.0506</td><td>2.15</td><td>-30.0%</td><td>-</td></tr><tr><td>000532</td><td>景顺长城优势企业混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>26%</td><td>0.031</td><td>1.12</td><td>+2.3%</td><td>-</td></tr><tr><td>000547</td><td>建信健康民生混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>25%</td><td>0.0246</td><td>1.91</td><td>-36.5%</td><td>-</td></tr><tr><td>000550</td><td>广发新动力混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>29%</td><td>0.0407</td><td>1.98</td><td>-9.5%</td><td>-</td></tr><tr><td>000551</td><td>中信保诚幸福消费混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>27%</td><td>0.0347</td><td>0.14</td><td>+9.6%</td><td>-</td></tr><tr><td>000589</td><td>光大银发商机混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>35%</td><td>0.0365</td><td>0.59</td><td>-5.0%</td><td>-</td></tr><tr><td>000591</td><td>中银健康生活混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>34%</td><td>0.0403</td><td>0.6</td><td>-16.4%</td><td>-</td></tr><tr><td>000601</td><td>华宝创新优选混合</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>35%</td><td>0.0362</td><td>5.68</td><td>-28.7%</td><td>-</td></tr><tr><td>000612</td><td>华宝生态中国混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>47%</td><td>0.0617</td><td>3.41</td><td>-34.0%</td><td>-</td></tr><tr><td>070002</td><td>嘉实增长混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>28%</td><td>0.0281</td><td>21.61</td><td>-16.6%</td><td>-</td></tr><tr><td>110022</td><td>易方达消费行业股票A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>43%</td><td>0.0542</td><td>101.09</td><td>+4.2%</td><td>-</td></tr><tr><td>260108</td><td>景顺长城新兴成长混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>41%</td><td>0.0468</td><td>109.47</td><td>+2.2%</td><td>-</td></tr><tr><td>519069</td><td>汇添富价值精选混合A</td><td>3.226%</td><td>2026年2季度股票投资明细</td><td>30%</td><td>0.038</td><td>64.97</td><td>-15.2%</td><td>-</td></tr></tbody></table>
-<div class="note" style="margin-top:10px">集中度：前五大合计中位数 <b>34%</b>，70% 告警线触发：无。规模台账 255 行 / 51 只（21 个季度），review_needed 14 / liquidation_collapse 1。</div>
+  function $(s){ return document.querySelector(s); }
+  function $$(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); }
+  function esc(v){ return String(v==null?'—':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function clamp(x){ return Math.max(0,Math.min(1,x)); }
+  function fmtPct(v,d){ return v==null?'—':(v*100).toFixed(d==null?0:d)+'%'; }
+  function fmtNum(v,d){ return v==null?'—':Number(v).toFixed(d==null?1:d); }
 
-<h2>覆盖率分流（50 只，预注册口径）</h2>
-<table><thead><tr><th>代码</th><th>名称</th><th>覆盖率</th><th>分流</th><th>最大连续缺失期</th><th>告警</th></tr></thead>
-<tbody><tr><td>000020</td><td>景顺长城品质投资混合A</td><td>46%</td><td>降权</td><td>6.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000061</td><td>华夏盛世混合</td><td>27%</td><td>降权</td><td>7.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000199</td><td>国泰量化策略收益混合A</td><td>9%</td><td>降权</td><td>8.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000209</td><td>中信保诚新兴产业混合A</td><td>46%</td><td>降权</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000251</td><td>工银金融地产混合A</td><td>36%</td><td>降权</td><td>7.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000263</td><td>工银信息产业混合A</td><td>46%</td><td>降权</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000327</td><td>南方潜力新蓝筹混合A</td><td>46%</td><td>降权</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>002001</td><td>华夏回报混合A</td><td>9%</td><td>降权</td><td>8.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>162413</td><td>华宝中证1000指数</td><td>12%</td><td>降权</td><td>7.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>163402</td><td>兴全趋势投资混合(LOF)A</td><td>46%</td><td>降权</td><td>4.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000021</td><td>华夏优势增长混合</td><td>0%</td><td>剔除集中度池</td><td>11.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000172</td><td>华泰柏瑞量化增强混合A</td><td>0%</td><td>剔除集中度池</td><td>11.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>010850</td><td>海富通富利三个月持有A</td><td>0%</td><td>剔除集中度池</td><td>8.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>023331</td><td>华富中证A500指数A</td><td>0%</td><td>剔除集中度池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>160505</td><td>博时主题行业混合(LOF)</td><td>0%</td><td>剔除集中度池</td><td>11.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>161005</td><td>富国天惠成长混合(LOF)A</td><td>0%</td><td>剔除集中度池</td><td>11.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>510820</td><td>上海改革ETF</td><td>—</td><td>无持仓数据剔除</td><td>—</td><td>NO_HOLDINGS_DATA</td></tr><tr><td>000017</td><td>财通可持续混合A</td><td>82%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000031</td><td>华夏复兴混合A</td><td>73%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000039</td><td>农银高增长混合</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000057</td><td>中银消费主题混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000066</td><td>诺安鸿鑫混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000083</td><td>汇添富消费行业混合A</td><td>82%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000117</td><td>广发轮动配置混合A</td><td>82%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000120</td><td>中银美丽中国混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000124</td><td>华宝服务优选混合</td><td>73%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000127</td><td>农银行业领先混合</td><td>73%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000173</td><td>汇添富美丽30混合A</td><td>64%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000220</td><td>富国医疗保健行业混合A</td><td>91%</td><td>进影子池</td><td>1.0</td><td>-</td></tr><tr><td>000294</td><td>华安生态优先混合A</td><td>55%</td><td>进影子池</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000308</td><td>建信创新中国混合</td><td>91%</td><td>进影子池</td><td>1.0</td><td>-</td></tr><tr><td>000339</td><td>长城医疗保健混合A</td><td>82%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000354</td><td>长盛城镇化主题混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000432</td><td>中银优秀企业混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000452</td><td>南方医药保健混合A</td><td>73%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000522</td><td>华润元大信息传媒科技混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000532</td><td>景顺长城优势企业混合A</td><td>73%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000547</td><td>建信健康民生混合A</td><td>91%</td><td>进影子池</td><td>1.0</td><td>-</td></tr><tr><td>000550</td><td>广发新动力混合A</td><td>82%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000551</td><td>中信保诚幸福消费混合A</td><td>64%</td><td>进影子池</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000589</td><td>光大银发商机混合A</td><td>82%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000591</td><td>中银健康生活混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>000601</td><td>华宝创新优选混合</td><td>55%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>000612</td><td>华宝生态中国混合A</td><td>82%</td><td>进影子池</td><td>1.0</td><td>-</td></tr><tr><td>017419</td><td>华商创新医疗混合</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>024483</td><td>东吴裕盈平衡混合A</td><td>100%</td><td>进影子池</td><td>0.0</td><td>-</td></tr><tr><td>070002</td><td>嘉实增长混合A</td><td>55%</td><td>进影子池</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>110022</td><td>易方达消费行业股票A</td><td>82%</td><td>进影子池</td><td>1.0</td><td>-</td></tr><tr><td>260108</td><td>景顺长城新兴成长混合A</td><td>73%</td><td>进影子池</td><td>2.0</td><td>FULL_PERIOD_DROUGHT</td></tr><tr><td>519069</td><td>汇添富价值精选混合A</td><td>55%</td><td>进影子池</td><td>3.0</td><td>FULL_PERIOD_DROUGHT</td></tr></tbody></table>
+  function components(f){
+    var cov = f.coverage==null?0:clamp(f.coverage);
+    var conc = f.top5==null?0:clamp(1-f.top5/0.70);
+    var mom = f.mom_pct==null?null:Math.abs(f.mom_pct)/50;
+    var scale = mom==null?0:(f.anomaly?0:clamp(1-mom));
+    var att = {clean:1,known_vendor_error:0.8,residual_review:0.6};
+    var res = att[f.attribution]!=null?att[f.attribution]:0;
+    var pit = f.pit_status==='active'?1:0;
+    return {coverage:cov,concentration:conc,scale:scale,residual:res,pit:pit};
+  }
+  function score(f){
+    var c = components(f), num=0, den=0;
+    KEYS.forEach(function(k){ num += (W[k]||0)*c[k]; den += (W[k]||0); });
+    return den>0 ? num/den*100 : 0;
+  }
+  function momClass(v){ return v==null?'':(v>0?'up':(v<0?'down':'')); }
+  function flags(f){
+    var out=[];
+    if(!f.in_pool) out.push('非影子池');
+    if(f.pit_status!=='active') out.push('PIT:'+f.pit_status);
+    if(f.anomaly) out.push(f.anomaly);
+    if(f.attribution!=='clean') out.push(f.attribution);
+    if(f.coverage!=null && f.coverage<0.5) out.push('覆盖率低');
+    if(f.top5!=null && f.top5>0.70) out.push('集中度超70%');
+    return out.length?out.join(' · '):'-';
+  }
+  function visible(){
+    var arr = D.funds.filter(function(f){
+      if(SCOPE==='pool' && !f.in_pool) return false;
+      if(QUERY && (f.code+f.name).toLowerCase().indexOf(QUERY)<0) return false;
+      return true;
+    });
+    arr.sort(function(a,b){
+      if(SORT==='score') return score(b)-score(a) || a.code.localeCompare(b.code);
+      if(SORT==='coverage') return (b.coverage==null?-1:b.coverage)-(a.coverage==null?-1:a.coverage);
+      if(SORT==='top5') return (a.top5==null?9:a.top5)-(b.top5==null?9:b.top5);
+      if(SORT==='mom') return Math.abs(b.mom_pct==null?0:b.mom_pct)-Math.abs(a.mom_pct==null?0:a.mom_pct);
+      if(SORT==='scale') return (b.scale_yi==null?-1:b.scale_yi)-(a.scale_yi==null?-1:a.scale_yi);
+      return a.code.localeCompare(b.code);
+    });
+    return arr;
+  }
+  function renderStats(){
+    var arr = D.funds.filter(function(f){return f.in_pool;});
+    var ss = arr.map(score).sort(function(a,b){return a-b;});
+    var med = ss.length?ss[Math.floor(ss.length/2)]:0;
+    var top5s = arr.map(function(f){return f.top5;}).filter(function(v){return v!=null;}).sort(function(a,b){return a-b;});
+    var t5med = top5s.length?top5s[Math.floor(top5s.length/2)]:0;
+    var covAlert = arr.filter(function(f){return f.coverage!=null && f.coverage<0.5;}).length;
+    var scaleAlert = arr.filter(function(f){return !!f.anomaly;}).length;
+    var html = [
+      ['影子池（等权 1/'+D.pool_size+'）', D.pool_size, '回放'+D.replay_size+' ∩ 集中度'+D.conc_size+' ∩ PIT active'],
+      ['观测分中位数', med.toFixed(1), '0–100，风控/数据质量，非选基 alpha'],
+      ['Top5 合计中位数', fmtPct(t5med), '70% 集中度告警线：0 只触发'],
+      ['覆盖率不足 0.5', covAlert, '影子池内（预注册分流）'],
+      ['规模台账异常', scaleAlert, '台账 '+D.ledger.rows+' 行 / '+D.ledger.funds+' 只 · review '+D.ledger.review+' / collapse '+D.ledger.collapse]
+    ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="d">'+x[2]+'</div></div>';}).join('');
+    $('#stats').innerHTML = html;
+    var s=D.smoke;
+    $('#smoke').textContent = s.period+'：组合 '+s.port_ret+'% / 沪深300 '+s.bench_ret+'%（超额 '+s.excess_pp+'pp），组合最大回撤 '+s.mdd+'%（基准 '+s.bench_mdd+'%），月度胜率 '+s.win_rate+'%，日收益相关 '+s.corr+'。仅验证管线可算，不得用于评估选基能力。';
+    $('#pool-note').innerHTML = '集中度告警（Top5&gt;70%）：无 ｜ 规模台账 '+D.ledger.rows+' 行 / '+D.ledger.funds+' 只（'+D.ledger.quarters+' 个季度），review_needed '+D.ledger.review+' / liquidation_collapse '+D.ledger.collapse;
+  }
+  function renderTable(){
+    var arr = visible();
+    if(!SELECTED && arr.length) SELECTED = arr[0].code;
+    $('#pool-body').innerHTML = arr.map(function(f,i){
+      var s = score(f);
+      return '<tr data-code="'+f.code+'" class="'+(f.code===SELECTED?'sel':'')+'">'
+        +'<td class="num">'+(i+1)+'</td>'
+        +'<td><b>'+esc(f.name)+'</b><div class="code">'+f.code+'</div></td>'
+        +'<td class="score-cell"><b>'+s.toFixed(1)+'</b><div class="bar-bg"><div class="bar-fill" style="width:'+s.toFixed(1)+'%"></div></div></td>'
+        +'<td class="num">'+fmtPct(f.coverage)+'</td>'
+        +'<td class="num">'+fmtPct(f.top5)+'</td>'
+        +'<td class="num">'+fmtNum(f.scale_yi)+'</td>'
+        +'<td class="num '+momClass(f.mom_pct)+'">'+(f.mom_pct==null?'—':(f.mom_pct>0?'+':'')+f.mom_pct.toFixed(1)+'%')+'</td>'
+        +'<td>'+esc(flags(f))+'</td></tr>';
+    }).join('');
+    $$('#pool-body tr').forEach(function(tr){
+      tr.addEventListener('click',function(){ SELECTED=tr.getAttribute('data-code'); renderTable(); renderDetail(); });
+    });
+  }
+  function renderDetail(){
+    var f = D.funds.filter(function(x){return x.code===SELECTED;})[0];
+    if(!f){ $('#detail').innerHTML='<div class="note">无选中基金</div>'; return; }
+    var c = components(f), s = score(f);
+    var compHtml = KEYS.map(function(k){
+      var v = c[k]*100;
+      return '<div class="comp-row"><span class="lbl">'+LABEL[k]+'</span>'
+        +'<span class="track"><span class="fill" style="width:'+v.toFixed(1)+'%"></span></span>'
+        +'<span class="val">'+(W[k]||0)+'×'+c[k].toFixed(2)+'</span></div>';
+    }).join('');
+    $('#detail').innerHTML =
+      '<div class="detail-head"><div><div style="font-size:17px;font-weight:700">'+esc(f.name)+'</div>'
+      +'<div class="code">'+f.code+' ｜ '+(f.in_pool?'影子池 '+fmtPct(f.weight,2):'非影子池 · '+esc(BUCKET[f.bucket]||f.bucket))+'</div></div>'
+      +'<div style="text-align:right"><div class="score-big">'+s.toFixed(1)+'</div><div class="score-cap">风控观测分 / 100</div></div></div>'
+      +'<div class="kv">'
+      +'<div><small>最新全量期</small><b>'+esc(f.latest_full_period||'—')+'</b></div>'
+      +'<div><small>全量期持股数</small><b>'+(f.n_stocks==null?'—':f.n_stocks+' 只')+'</b></div>'
+      +'<div><small>Top5 合计 / HHI</small><b>'+fmtPct(f.top5)+' / '+fmtNum(f.hhi,4)+'</b></div>'
+      +'<div><small>覆盖率 / 最大连续缺失</small><b>'+fmtPct(f.coverage)+' / '+(f.max_missing==null?'—':f.max_missing)+'</b></div>'
+      +'<div><small>规模(亿) / 季度</small><b>'+fmtNum(f.scale_yi)+' / '+esc(f.quarter)+'</b></div>'
+      +'<div><small>份额变动 / 异常</small><b class="'+momClass(f.mom_pct)+'">'+(f.mom_pct==null?'—':(f.mom_pct>0?'+':'')+f.mom_pct.toFixed(1)+'%')+' / '+esc(f.anomaly||'无')+'</b></div>'
+      +'<div><small>复权归因</small><b>'+esc(f.attribution||'—')+'</b></div>'
+      +'<div><small>PIT 状态</small><b>'+esc(f.pit_status)+'</b></div>'
+      +'</div>'
+      +'<div style="font-size:13px;font-weight:600;margin:12px 0 4px">分项达成率（权重 × 达成率）</div>'+compHtml
+      +(f.res_detail?'<div class="note">复权残差明细：'+esc(f.res_detail)+'</div>':'');
+  }
+  function renderStatic(){
+    $('#cov-body').innerHTML = D.funds.map(function(f){
+      return '<tr><td class="code">'+f.code+'</td><td>'+esc(f.name)+'</td><td class="num">'+fmtPct(f.coverage)+'</td>'
+        +'<td>'+esc(BUCKET[f.bucket]||f.bucket)+'</td><td class="num">'+(f.max_missing==null?'—':f.max_missing)+'</td><td>'+esc(f.alert)+'</td></tr>';
+    }).join('');
+    var nonclean = D.funds.filter(function(f){return f.attribution && f.attribution!=='clean';});
+    $('#res-body').innerHTML = nonclean.map(function(f){
+      return '<tr><td class="code">'+f.code+'</td><td>'+esc(f.name)+'</td><td>'+esc(f.attribution)+'</td><td class="code">'+esc(f.res_detail)+'</td></tr>';
+    }).join('');
+    $('#known-note').innerHTML = '<b>已归档东财单日错报（known_vendor_error，不修数据不重复核查）</b>：<br>'
+      + D.known.map(function(k){return k.code+' · '+k.date+' · '+k.delta+' · '+esc(k.note);}).join('<br>')
+      + '<br>形态变化（hard_fail&gt;3 / 差额&gt;2pp / 日期不吻合）自动降级 residual_review 重查。';
+    $('#reg-body').innerHTML = D.reg.map(function(e){
+      return '<tr><td class="code">'+esc(e.code)+'</td><td>'+esc(e.name||'')+'</td><td>'+esc(e.event_type)+'</td>'
+        +'<td>'+esc(e.event_date)+'</td><td>'+esc(e.conversion_date||'—')+'</td><td>'+esc(e.absorbing_code||'—')+'</td></tr>';
+    }).join('');
+    $('#sliders').innerHTML = KEYS.map(function(k){
+      return '<div class="slider"><label>'+LABEL[k]+'<span id="w-'+k+'">'+W[k]+'</span></label>'
+        +'<input type="range" min="0" max="40" step="1" value="'+W[k]+'" data-key="'+k+'" aria-label="'+LABEL[k]+'权重">'
+        +'<div class="hint">权重（自动归一化，无需合计 100）</div></div>';
+    }).join('');
+    $$('#sliders input').forEach(function(el){
+      el.addEventListener('input',function(){
+        W[el.getAttribute('data-key')] = Number(el.value);
+        $('#w-'+el.getAttribute('data-key')).textContent = el.value;
+        renderStats(); renderTable(); renderDetail();
+      });
+    });
+  }
+  // ---- 标签页 ----
+  var TAB_NAMES = ['pool','cov','res','reg','score'];
+  var tabs = $$('[role="tab"]');
+  function activate(name,focus){
+    if(TAB_NAMES.indexOf(name)<0) name='pool';
+    tabs.forEach(function(b){
+      var on = b.getAttribute('data-tab')===name;
+      b.setAttribute('aria-selected',on?'true':'false');
+      b.tabIndex = on?0:-1;
+      var p = document.getElementById('panel-'+b.getAttribute('data-tab'));
+      if(p) p.hidden = !on;
+      if(on && focus) b.focus();
+    });
+    try{ history.replaceState(null,'','#'+name); }catch(e){}
+  }
+  tabs.forEach(function(b,i){
+    b.addEventListener('click',function(){activate(b.getAttribute('data-tab'));});
+    b.addEventListener('keydown',function(e){
+      var idx=null;
+      if(e.key==='ArrowRight') idx=(i+1)%tabs.length;
+      else if(e.key==='ArrowLeft') idx=(i-1+tabs.length)%tabs.length;
+      else if(e.key==='Home') idx=0;
+      else if(e.key==='End') idx=tabs.length-1;
+      if(idx!=null){e.preventDefault();activate(tabs[idx].getAttribute('data-tab'),true);}
+    });
+  });
+  // ---- 交互 ----
+  $('#q').addEventListener('input',function(e){ QUERY=e.target.value.trim().toLowerCase(); renderTable(); });
+  $('#scope').addEventListener('change',function(e){ SCOPE=e.target.value; renderTable(); });
+  $('#sort').addEventListener('change',function(e){ SORT=e.target.value; renderTable(); });
 
-<h2>复权残差归因（非 clean 共 12 只）</h2>
-<table><thead><tr><th>代码</th><th>名称</th><th>归因桶</th><th>明细</th></tr></thead>
-<tbody><tr><td>000031</td><td>华夏复兴混合A</td><td>known_vendor_error</td><td class='detail'>archived: 华夏回报2号：2020-07-29 日增长率 3.2782 vs 复权 4.91，东财单日错报</td></tr><tr><td>000057</td><td>中银消费主题混合A</td><td>residual_review</td><td class='detail'>hard_fail=2 buildup_exception=0 max_pp=0.06344683544303997 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2017-12-31 00:00:0</td></tr><tr><td>000061</td><td>华夏盛世混合</td><td>residual_review</td><td class='detail'>hard_fail=2 buildup_exception=0 max_pp=0.18867924528301883 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2018-12-31 00:00:0</td></tr><tr><td>000199</td><td>国泰量化策略收益混合A</td><td>residual_review</td><td class='detail'>hard_fail=4 buildup_exception=0 max_pp=0.08510638297872797 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2017-12-31 00:00:0</td></tr><tr><td>000220</td><td>富国医疗保健行业混合A</td><td>known_vendor_error</td><td class='detail'>archived: 中欧新蓝筹A：2013-11-07 日增长率报 0 vs 复权 -1.71，东财单日错报</td></tr><tr><td>000294</td><td>华安生态优先混合A</td><td>residual_review</td><td class='detail'>hard_fail=2 buildup_exception=1 max_pp=0.10010010010010895 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2018-12-31 00:00:0</td></tr><tr><td>000432</td><td>中银优秀企业混合A</td><td>residual_review</td><td class='detail'>hard_fail=1 buildup_exception=0 max_pp=0.0635892744479577 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2017-01-03 00:00:00</td></tr><tr><td>000532</td><td>景顺长城优势企业混合A</td><td>residual_review</td><td class='detail'>hard_fail=2 buildup_exception=0 max_pp=0.06872852233678062 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2018-12-31 00:00:0</td></tr><tr><td>000551</td><td>中信保诚幸福消费混合A</td><td>residual_review</td><td class='detail'>hard_fail=4 buildup_exception=8 max_pp=0.29970029970030065 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2018-12-31 00:00:0</td></tr><tr><td>000612</td><td>华宝生态中国混合A</td><td>residual_review</td><td class='detail'>hard_fail=2 buildup_exception=2 max_pp=0.09999999999998899 sample=[{&#x27;净值日期&#x27;: Timestamp(&#x27;2019-06-30 00:00:0</td></tr><tr><td>162413</td><td>华宝中证1000指数</td><td>split_mechanism_unverified</td><td class='detail'>skipped_splits=[&#x27;2015-07-06&#x27;, &#x27;2015-12-15&#x27;, &#x27;2016-12-15&#x27;, &#x27;2018-12-14&#x27;, &#x27;20</td></tr><tr><td>510820</td><td>上海改革ETF</td><td>merger_suspension_etf</td><td class='detail'>合并摘牌基金：合并操作期暂停估值+ETF 日增长率披露大量报 0，V2 不适用</td></tr></tbody></table>
-<div class="note" style="margin-top:10px">已归档东财单日错报（known_vendor_error，不修数据不重复核查）：
-<table style="margin-top:8px"><thead><tr><th>代码</th><th>归档日期</th><th>差额</th><th>说明</th></tr></thead>
-<tbody><tr><td>000031</td><td>2020-07-29</td><td>1.64pp</td><td>华夏复兴混合A，东财单日错报</td></tr><tr><td>000220</td><td>2013-11-07</td><td>1.71pp</td><td>富国医疗保健行业混合A，日增长率报 0</td></tr></tbody></table>
-形态变化（hard_fail&gt;3 / 差额&gt;2pp / 日期不吻合）自动降级 residual_review 重查。</div>
-
-<h2>生命周期登记表（PIT 证据链）</h2>
-<table><thead><tr><th>代码</th><th>名称</th><th>事件</th><th>事件日</th><th>转换基准日</th><th>吸收方</th></tr></thead>
-<tbody><tr><td>017419</td><td>华商创新医疗混合</td><td>清盘</td><td>2025-12-19</td><td>—</td><td>—</td></tr><tr><td>010850</td><td>海富通富利三个月持有A</td><td>清盘</td><td>2025-12-17</td><td>—</td><td>—</td></tr><tr><td>023331</td><td>华富中证A500指数A</td><td>清盘</td><td>2026-12-11</td><td>—</td><td>—</td></tr><tr><td>023332</td><td>华富中证A500指数C</td><td>清盘</td><td>2026-12-11</td><td>—</td><td>—</td></tr><tr><td>024483</td><td>东吴裕盈平衡混合A</td><td>清盘</td><td>2026-12-22</td><td>—</td><td>—</td></tr><tr><td>510820</td><td>上海改革ETF</td><td>合并</td><td>2019-08-19</td><td>2019-08-19</td><td>510900</td></tr><tr><td>162413</td><td>华宝中证1000指数</td><td>清盘</td><td>2025-01-09</td><td>—</td><td>—</td></tr></tbody></table>
-
-<h2>评估纪律</h2>
-<div class="note">评估门槛照搬股票端：相对基准超额、最大回撤、风格漂移、红线 1–4；影子组合满 2–4 季度裁决，不因单季绝对盈亏破例。换手/集中度只走 holdings_guard 真全量入口；规模/申赎反身性惩罚项先作风控惩罚，不进选基因子。历史 PIT 以前瞻累积快照/规模台账为准（勿重跑历史）。</div>
-
-<footer>fund_poc 单文件离线看板 ｜ 由 scripts/fund_ui.py 生成 ｜ 数据：out/shadow_v1_*.csv、full_holdings_coverage_v2.csv、residual_attribution.csv、scale_ledger.csv、lifecycle_registry.json ｜ 不联网、不写库</footer>
-</div></body></html>
+  renderStatic(); renderStats(); renderTable(); renderDetail();
+  activate(TAB_NAMES.indexOf(location.hash.replace('#',''))>=0?location.hash.replace('#',''):'pool');
+})();
+</script>
+</body>
+</html>
