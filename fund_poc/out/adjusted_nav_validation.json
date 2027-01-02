@@ -1,0 +1,2223 @@
+{
+  "xalpha_version": "0.13.0",
+  "funds": [
+    {
+      "code": "002001",
+      "rows": 5660,
+      "first": "2003-09-05",
+      "last": "2026-12-31",
+      "n_dividends": 112,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 1437.38,
+      "cum_nav_total_return_pct": 391.0,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2003-12-15",
+          "D": 0.0198,
+          "calc_pct": -0.019,
+          "published_pct": -0.019,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-01-30",
+          "D": 0.0198,
+          "calc_pct": -1.4349,
+          "published_pct": -1.4349,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-02-20",
+          "D": 0.0198,
+          "calc_pct": -0.1961,
+          "published_pct": -0.1961,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-03-15",
+          "D": 0.0198,
+          "calc_pct": 2.3222,
+          "published_pct": 2.3222,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-04-08",
+          "D": 0.0198,
+          "calc_pct": -0.0176,
+          "published_pct": -0.0176,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-04-21",
+          "D": 0.0198,
+          "calc_pct": -1.2256,
+          "published_pct": -1.2256,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-02-09",
+          "D": 0.0225,
+          "calc_pct": -1.055,
+          "published_pct": -1.055,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-04-04",
+          "D": 0.0225,
+          "calc_pct": 0.5354,
+          "published_pct": 0.5354,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-04-18",
+          "D": 0.0225,
+          "calc_pct": 0.2852,
+          "published_pct": 0.2852,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-04-25",
+          "D": 0.0225,
+          "calc_pct": 0.741,
+          "published_pct": 0.741,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-05-10",
+          "D": 0.0225,
+          "calc_pct": 2.1895,
+          "published_pct": 2.1895,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-05-19",
+          "D": 0.0225,
+          "calc_pct": 1.7241,
+          "published_pct": 1.7241,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-05-29",
+          "D": 0.0675,
+          "calc_pct": 2.2711,
+          "published_pct": 2.2711,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-06-06",
+          "D": 0.0225,
+          "calc_pct": -2.268,
+          "published_pct": -2.268,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-06-14",
+          "D": 0.0225,
+          "calc_pct": -0.8327,
+          "published_pct": -0.8327,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-06-29",
+          "D": 0.0225,
+          "calc_pct": 2.3181,
+          "published_pct": 2.3181,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-07-18",
+          "D": 0.0225,
+          "calc_pct": -0.47,
+          "published_pct": -0.47,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-11-01",
+          "D": 0.0504,
+          "calc_pct": 0.3214,
+          "published_pct": 0.3214,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-11-08",
+          "D": 0.0252,
+          "calc_pct": 0.167,
+          "published_pct": 0.167,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-11-20",
+          "D": 0.0252,
+          "calc_pct": -0.5045,
+          "published_pct": -0.5045,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-12-04",
+          "D": 0.0504,
+          "calc_pct": 0.9972,
+          "published_pct": 0.9972,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-12-08",
+          "D": 0.0504,
+          "calc_pct": -1.1379,
+          "published_pct": -1.1379,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-12-25",
+          "D": 0.0504,
+          "calc_pct": 1.8346,
+          "published_pct": 1.8346,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-01-05",
+          "D": 0.0504,
+          "calc_pct": -0.7886,
+          "published_pct": -0.7886,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-01-12",
+          "D": 0.0504,
+          "calc_pct": -0.8548,
+          "published_pct": -0.8548,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-01-22",
+          "D": 0.0504,
+          "calc_pct": 3.0699,
+          "published_pct": 3.0699,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-01-31",
+          "D": 0.0504,
+          "calc_pct": -4.7327,
+          "published_pct": -4.7327,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-02-12",
+          "D": 0.0504,
+          "calc_pct": 2.3977,
+          "published_pct": 2.3977,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-03-13",
+          "D": 0.0504,
+          "calc_pct": 0.2446,
+          "published_pct": 0.2446,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-04-20",
+          "D": 0.0279,
+          "calc_pct": 3.1019,
+          "published_pct": 3.1019,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-05-15",
+          "D": 0.0279,
+          "calc_pct": -2.1099,
+          "published_pct": -2.1099,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-06-08",
+          "D": 0.1224,
+          "calc_pct": 1.2993,
+          "published_pct": 1.2993,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-06-13",
+          "D": 0.306,
+          "calc_pct": 0.2668,
+          "published_pct": 0.2668,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-06-20",
+          "D": 0.0612,
+          "calc_pct": -1.6792,
+          "published_pct": -1.6792,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-06-29",
+          "D": 0.0306,
+          "calc_pct": 5.1005,
+          "published_pct": 5.1005,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-07-09",
+          "D": 0.0612,
+          "calc_pct": 2.2693,
+          "published_pct": 2.2693,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-07-18",
+          "D": 0.0306,
+          "calc_pct": 0.3949,
+          "published_pct": 0.3949,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-08-06",
+          "D": 0.0333,
+          "calc_pct": 1.3742,
+          "published_pct": 1.3742,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-08-27",
+          "D": 0.304,
+          "calc_pct": 0.1228,
+          "published_pct": 0.1228,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2008-04-25",
+          "D": 0.0414,
+          "calc_pct": -0.205,
+          "published_pct": -0.205,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-10-21",
+          "D": 0.0225,
+          "calc_pct": -0.316,
+          "published_pct": -0.316,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-11-17",
+          "D": 0.025,
+          "calc_pct": -2.7416,
+          "published_pct": -2.7416,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-01-05",
+          "D": 0.0275,
+          "calc_pct": 0.035,
+          "published_pct": 0.035,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-03-16",
+          "D": 0.03,
+          "calc_pct": 0.7868,
+          "published_pct": 0.7868,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-04-09",
+          "D": 0.03,
+          "calc_pct": 0.0,
+          "published_pct": 0.0,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-05-15",
+          "D": 0.03,
+          "calc_pct": 0.9743,
+          "published_pct": 0.9743,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-06-13",
+          "D": 0.03,
+          "calc_pct": -1.2152,
+          "published_pct": -1.2152,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-08-26",
+          "D": 0.03,
+          "calc_pct": 0.9028,
+          "published_pct": 0.9028,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-10-15",
+          "D": 0.03,
+          "calc_pct": 0.196,
+          "published_pct": 0.196,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-01-06",
+          "D": 0.03,
+          "calc_pct": -1.1888,
+          "published_pct": -1.1888,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-02-18",
+          "D": 0.03,
+          "calc_pct": -0.2747,
+          "published_pct": -0.2747,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-03-26",
+          "D": 0.03,
+          "calc_pct": 0.6747,
+          "published_pct": 0.6747,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-08-06",
+          "D": 0.03,
+          "calc_pct": -0.1495,
+          "published_pct": -0.1495,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-11-12",
+          "D": 0.03,
+          "calc_pct": 0.6006,
+          "published_pct": 0.6006,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-11-26",
+          "D": 0.03,
+          "calc_pct": 0.5255,
+          "published_pct": 0.5255,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-12-03",
+          "D": 0.0275,
+          "calc_pct": 0.4906,
+          "published_pct": 0.4906,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-12-22",
+          "D": 0.0275,
+          "calc_pct": -1.6202,
+          "published_pct": -1.6202,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-01-14",
+          "D": 0.0275,
+          "calc_pct": -0.4913,
+          "published_pct": -0.4913,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-02-04",
+          "D": 0.0275,
+          "calc_pct": -0.4157,
+          "published_pct": -0.4157,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-03-10",
+          "D": 0.025,
+          "calc_pct": 0.5185,
+          "published_pct": 0.5185,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-03-24",
+          "D": 0.025,
+          "calc_pct": 0.4277,
+          "published_pct": 0.4277,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-04-01",
+          "D": 0.025,
+          "calc_pct": 1.2239,
+          "published_pct": 1.2239,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-04-14",
+          "D": 0.025,
+          "calc_pct": -0.2797,
+          "published_pct": -0.2797,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-05-06",
+          "D": 0.025,
+          "calc_pct": 0.4237,
+          "published_pct": 0.4237,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-05-26",
+          "D": 0.0225,
+          "calc_pct": 1.5806,
+          "published_pct": 1.5806,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-06-10",
+          "D": 0.0225,
+          "calc_pct": 0.54,
+          "published_pct": 0.54,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-06-17",
+          "D": 0.0225,
+          "calc_pct": 0.8224,
+          "published_pct": 0.8224,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-06-26",
+          "D": 0.0225,
+          "calc_pct": -4.3584,
+          "published_pct": -4.3584,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-07-07",
+          "D": 0.02,
+          "calc_pct": -1.112,
+          "published_pct": -1.112,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-07-15",
+          "D": 0.02,
+          "calc_pct": -1.7134,
+          "published_pct": -1.7134,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-07-30",
+          "D": 0.02,
+          "calc_pct": -0.9539,
+          "published_pct": -0.9539,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-11-25",
+          "D": 0.015,
+          "calc_pct": 0.3265,
+          "published_pct": 0.3265,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-01-11",
+          "D": 0.002,
+          "calc_pct": -0.5848,
+          "published_pct": -0.5848,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-03-23",
+          "D": 0.015,
+          "calc_pct": -0.0,
+          "published_pct": 0.0,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-04-24",
+          "D": 0.015,
+          "calc_pct": -1.1372,
+          "published_pct": -1.1372,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-06-02",
+          "D": 0.015,
+          "calc_pct": -0.1544,
+          "published_pct": -0.1544,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-07-04",
+          "D": 0.015,
+          "calc_pct": -0.813,
+          "published_pct": -0.813,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-08-08",
+          "D": 0.015,
+          "calc_pct": 0.0,
+          "published_pct": 0.0,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-11-20",
+          "D": 0.015,
+          "calc_pct": 0.6707,
+          "published_pct": 0.6707,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-12-29",
+          "D": 0.015,
+          "calc_pct": 0.3367,
+          "published_pct": 0.3367,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-01-23",
+          "D": 0.015,
+          "calc_pct": 0.5195,
+          "published_pct": 0.5195,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-06-25",
+          "D": 0.015,
+          "calc_pct": -0.3966,
+          "published_pct": -0.3966,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-07-15",
+          "D": 0.015,
+          "calc_pct": -0.0664,
+          "published_pct": -0.0664,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-10-24",
+          "D": 0.015,
+          "calc_pct": -0.5171,
+          "published_pct": -0.5171,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-11-11",
+          "D": 0.015,
+          "calc_pct": -0.8339,
+          "published_pct": -0.8339,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-12-30",
+          "D": 0.015,
+          "calc_pct": 0.9247,
+          "published_pct": 0.9247,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-02-10",
+          "D": 0.015,
+          "calc_pct": 0.339,
+          "published_pct": 0.339,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-03-12",
+          "D": 0.03,
+          "calc_pct": -1.5915,
+          "published_pct": -1.5915,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-03-17",
+          "D": 0.015,
+          "calc_pct": -0.8596,
+          "published_pct": -0.8596,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-05-07",
+          "D": 0.015,
+          "calc_pct": 0.3995,
+          "published_pct": 0.3995,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-06-16",
+          "D": 0.03,
+          "calc_pct": 1.1392,
+          "published_pct": 1.1392,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-07-06",
+          "D": 0.015,
+          "calc_pct": 2.0661,
+          "published_pct": 2.0661,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-07-14",
+          "D": 0.03,
+          "calc_pct": -0.2812,
+          "published_pct": -0.2812,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-07-21",
+          "D": 0.015,
+          "calc_pct": 0.9913,
+          "published_pct": 0.9913,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-09-02",
+          "D": 0.015,
+          "calc_pct": -0.2226,
+          "published_pct": -0.22,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-11-11",
+          "D": 0.03,
+          "calc_pct": -0.6393,
+          "published_pct": -0.64,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-01-08",
+          "D": 0.03,
+          "calc_pct": -1.8097,
+          "published_pct": -1.81,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-01-14",
+          "D": 0.015,
+          "calc_pct": -1.8509,
+          "published_pct": -1.85,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-04-16",
+          "D": 0.015,
+          "calc_pct": 0.7487,
+          "published_pct": 0.75,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-04-22",
+          "D": 0.015,
+          "calc_pct": 0.0521,
+          "published_pct": 0.05,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-06-03",
+          "D": 0.015,
+          "calc_pct": 0.1935,
+          "published_pct": 0.19,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-06-18",
+          "D": 0.03,
+          "calc_pct": -0.6021,
+          "published_pct": -0.6,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-07-12",
+          "D": 0.015,
+          "calc_pct": 1.1671,
+          "published_pct": 1.17,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-08-03",
+          "D": 0.015,
+          "calc_pct": 1.5393,
+          "published_pct": 1.54,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-08-09",
+          "D": 0.03,
+          "calc_pct": 0.6981,
+          "published_pct": 0.7,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-08-13",
+          "D": 0.03,
+          "calc_pct": 0.0,
+          "published_pct": 0.0,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-08-27",
+          "D": 0.045,
+          "calc_pct": -0.1875,
+          "published_pct": -0.19,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-09-03",
+          "D": 0.015,
+          "calc_pct": 0.0,
+          "published_pct": 0.0,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-09-09",
+          "D": 0.015,
+          "calc_pct": -0.1305,
+          "published_pct": -0.13,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-09-15",
+          "D": 0.03,
+          "calc_pct": -1.4512,
+          "published_pct": -1.45,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-09-24",
+          "D": 0.015,
+          "calc_pct": 0.677,
+          "published_pct": 0.68,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2022-01-13",
+          "D": 0.015,
+          "calc_pct": -1.3324,
+          "published_pct": -1.33,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 5659,
+        "mismatch": 0,
+        "within_tol": 5659,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.0050000000000199885
+      },
+      "v1_ok_dates": [
+        "2003-12-15",
+        "2004-01-30",
+        "2004-02-20",
+        "2004-03-15",
+        "2004-04-08",
+        "2004-04-21",
+        "2006-02-09",
+        "2006-04-04",
+        "2006-04-18",
+        "2006-04-25",
+        "2006-05-10",
+        "2006-05-19",
+        "2006-05-29",
+        "2006-06-06",
+        "2006-06-14",
+        "2006-06-29",
+        "2006-07-18",
+        "2006-11-01",
+        "2006-11-08",
+        "2006-11-20",
+        "2006-12-04",
+        "2006-12-08",
+        "2006-12-25",
+        "2007-01-05",
+        "2007-01-12",
+        "2007-01-22",
+        "2007-01-31",
+        "2007-02-12",
+        "2007-03-13",
+        "2007-04-20",
+        "2007-05-15",
+        "2007-06-08",
+        "2007-06-13",
+        "2007-06-20",
+        "2007-06-29",
+        "2007-07-09",
+        "2007-07-18",
+        "2007-08-06",
+        "2007-08-27",
+        "2008-04-25",
+        "2010-10-21",
+        "2010-11-17",
+        "2011-01-05",
+        "2011-03-16",
+        "2013-04-09",
+        "2013-05-15",
+        "2013-06-13",
+        "2013-08-26",
+        "2013-10-15",
+        "2014-01-06",
+        "2014-02-18",
+        "2014-03-26",
+        "2014-08-06",
+        "2014-11-12",
+        "2014-11-26",
+        "2014-12-03",
+        "2014-12-22",
+        "2015-01-14",
+        "2015-02-04",
+        "2015-03-10",
+        "2015-03-24",
+        "2015-04-01",
+        "2015-04-14",
+        "2015-05-06",
+        "2015-05-26",
+        "2015-06-10",
+        "2015-06-17",
+        "2015-06-26",
+        "2015-07-07",
+        "2015-07-15",
+        "2015-07-30",
+        "2015-11-25",
+        "2017-01-11",
+        "2017-03-23",
+        "2017-04-24",
+        "2017-06-02",
+        "2017-07-04",
+        "2017-08-08",
+        "2017-11-20",
+        "2017-12-29",
+        "2018-01-23",
+        "2018-06-25",
+        "2019-07-15",
+        "2019-10-24",
+        "2019-11-11",
+        "2019-12-30",
+        "2020-02-10",
+        "2020-03-12",
+        "2020-03-17",
+        "2020-05-07",
+        "2020-06-16",
+        "2020-07-06",
+        "2020-07-14",
+        "2020-07-21",
+        "2020-09-02",
+        "2020-11-11",
+        "2021-01-08",
+        "2021-01-14",
+        "2021-04-16",
+        "2021-04-22",
+        "2021-06-03",
+        "2021-06-18",
+        "2021-07-12",
+        "2021-08-03",
+        "2021-08-09",
+        "2021-08-13",
+        "2021-08-27",
+        "2021-09-03",
+        "2021-09-09",
+        "2021-09-15",
+        "2021-09-24",
+        "2022-01-13"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 112,
+        "xalpha_events": 112,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 5638,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "070002",
+      "rows": 5727,
+      "first": "2003-07-09",
+      "last": "2026-12-31",
+      "n_dividends": 20,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 2338.45,
+      "cum_nav_total_return_pct": 1757.97,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2003-12-29",
+          "D": 0.011,
+          "calc_pct": -0.6536,
+          "published_pct": -0.6536,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-03-02",
+          "D": 0.03,
+          "calc_pct": -0.2451,
+          "published_pct": -0.2451,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-06-28",
+          "D": 0.06,
+          "calc_pct": -0.8021,
+          "published_pct": -0.8021,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2004-11-16",
+          "D": 0.03,
+          "calc_pct": -0.0848,
+          "published_pct": -0.0848,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-04-07",
+          "D": 0.03,
+          "calc_pct": 0.4755,
+          "published_pct": 0.4755,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-06-15",
+          "D": 0.04,
+          "calc_pct": 0.8032,
+          "published_pct": 0.8032,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-06-28",
+          "D": 0.08,
+          "calc_pct": -0.4442,
+          "published_pct": -0.4442,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-11-30",
+          "D": 0.06,
+          "calc_pct": 2.1224,
+          "published_pct": 2.1224,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2008-05-08",
+          "D": 0.2,
+          "calc_pct": 2.0786,
+          "published_pct": 2.0786,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-01-20",
+          "D": 0.05,
+          "calc_pct": -2.9714,
+          "published_pct": -2.9714,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-01-21",
+          "D": 0.01,
+          "calc_pct": -0.7505,
+          "published_pct": -0.7505,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-01-22",
+          "D": 0.01,
+          "calc_pct": -0.3519,
+          "published_pct": -0.3519,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-01-17",
+          "D": 0.01,
+          "calc_pct": -1.0776,
+          "published_pct": -1.0776,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-01-21",
+          "D": 0.01,
+          "calc_pct": 1.1788,
+          "published_pct": 1.1788,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2016-01-18",
+          "D": 0.01,
+          "calc_pct": 1.1211,
+          "published_pct": 1.1211,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-01-15",
+          "D": 0.01,
+          "calc_pct": -0.6687,
+          "published_pct": -0.6687,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-01-15",
+          "D": 0.01,
+          "calc_pct": 0.3802,
+          "published_pct": 0.3802,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-01-18",
+          "D": 0.01,
+          "calc_pct": 1.3983,
+          "published_pct": 1.4,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2025-01-15",
+          "D": 0.01,
+          "calc_pct": -0.5925,
+          "published_pct": -0.59,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2026-01-16",
+          "D": 0.01,
+          "calc_pct": 0.3536,
+          "published_pct": 0.35,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 5726,
+        "mismatch": 0,
+        "within_tol": 5726,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.01176747469993078
+      },
+      "v1_ok_dates": [
+        "2003-12-29",
+        "2004-03-02",
+        "2004-06-28",
+        "2004-11-16",
+        "2006-04-07",
+        "2006-06-15",
+        "2006-06-28",
+        "2006-11-30",
+        "2008-05-08",
+        "2010-01-20",
+        "2011-01-21",
+        "2013-01-22",
+        "2014-01-17",
+        "2015-01-21",
+        "2016-01-18",
+        "2018-01-15",
+        "2020-01-15",
+        "2021-01-18",
+        "2025-01-15",
+        "2026-01-16"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 20,
+        "xalpha_events": 20,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 5705,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "161005",
+      "rows": 5155,
+      "first": "2005-11-16",
+      "last": "2026-12-31",
+      "n_dividends": 16,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 1458.68,
+      "cum_nav_total_return_pct": 455.92,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2006-02-17",
+          "D": 0.04,
+          "calc_pct": -0.211,
+          "published_pct": -0.211,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-03-24",
+          "D": 0.03,
+          "calc_pct": -0.0896,
+          "published_pct": -0.0896,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-04-12",
+          "D": 0.05,
+          "calc_pct": -1.0449,
+          "published_pct": -1.0449,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-10-16",
+          "D": 0.05,
+          "calc_pct": -2.1173,
+          "published_pct": -2.1173,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-12-20",
+          "D": 0.2,
+          "calc_pct": 0.5879,
+          "published_pct": 0.5879,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-12-27",
+          "D": 0.3,
+          "calc_pct": 1.2662,
+          "published_pct": 1.2662,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-01-05",
+          "D": 0.53,
+          "calc_pct": 0.2566,
+          "published_pct": 0.2566,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2008-03-05",
+          "D": 0.3,
+          "calc_pct": -0.7173,
+          "published_pct": -0.7173,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-01-08",
+          "D": 0.18,
+          "calc_pct": 0.44,
+          "published_pct": 0.44,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-01-26",
+          "D": 0.083,
+          "calc_pct": 1.5952,
+          "published_pct": 1.5952,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-01-17",
+          "D": 0.135,
+          "calc_pct": -1.3497,
+          "published_pct": -1.3497,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-01-21",
+          "D": 0.14,
+          "calc_pct": 2.107,
+          "published_pct": 2.107,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2016-02-23",
+          "D": 0.65,
+          "calc_pct": -0.6845,
+          "published_pct": -0.6845,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-04-02",
+          "D": 0.1,
+          "calc_pct": 0.0835,
+          "published_pct": 0.0835,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-03-19",
+          "D": 0.11,
+          "calc_pct": -0.5045,
+          "published_pct": -0.5045,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-03-26",
+          "D": 0.15,
+          "calc_pct": 2.1101,
+          "published_pct": 2.11,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 5154,
+        "mismatch": 0,
+        "within_tol": 5154,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.013510774842939721
+      },
+      "v1_ok_dates": [
+        "2006-02-17",
+        "2006-03-24",
+        "2006-04-12",
+        "2006-10-16",
+        "2006-12-20",
+        "2006-12-27",
+        "2007-01-05",
+        "2008-03-05",
+        "2010-01-08",
+        "2011-01-26",
+        "2014-01-17",
+        "2015-01-21",
+        "2016-02-23",
+        "2018-04-02",
+        "2020-03-19",
+        "2021-03-26"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 16,
+        "xalpha_events": 16,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 5133,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "163402",
+      "rows": 5149,
+      "first": "2005-11-03",
+      "last": "2026-12-31",
+      "n_dividends": 15,
+      "n_splits": 1,
+      "unparsed_events": [],
+      "adj_total_return_pct": 2099.19,
+      "cum_nav_total_return_pct": 974.61,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2006-01-24",
+          "D": 0.024,
+          "calc_pct": -0.1645,
+          "published_pct": -0.1645,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-03-13",
+          "D": 0.076,
+          "calc_pct": 0.7272,
+          "published_pct": 0.7272,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-06-25",
+          "D": 0.13,
+          "calc_pct": -1.4499,
+          "published_pct": -1.4499,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2008-12-19",
+          "D": 0.042,
+          "calc_pct": 0.274,
+          "published_pct": 0.274,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2009-08-17",
+          "D": 0.1,
+          "calc_pct": -4.5848,
+          "published_pct": -4.5848,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-10-20",
+          "D": 0.08,
+          "calc_pct": 1.5092,
+          "published_pct": 1.5092,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-12-20",
+          "D": 0.058,
+          "calc_pct": -0.0789,
+          "published_pct": -0.0789,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-07-17",
+          "D": 0.03,
+          "calc_pct": -0.2928,
+          "published_pct": -0.2928,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-01-13",
+          "D": 0.103,
+          "calc_pct": 0.8581,
+          "published_pct": 0.8581,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2016-12-12",
+          "D": 0.6108,
+          "calc_pct": -1.2729,
+          "published_pct": -1.2729,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-08-28",
+          "D": 0.2647,
+          "calc_pct": 0.375,
+          "published_pct": 0.375,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-09-19",
+          "D": 0.1821,
+          "calc_pct": 1.1773,
+          "published_pct": 1.1773,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-09-24",
+          "D": 0.1,
+          "calc_pct": 0.3404,
+          "published_pct": 0.3404,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-08-10",
+          "D": 0.082,
+          "calc_pct": -0.1898,
+          "published_pct": -0.1898,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-12-16",
+          "D": 0.1584,
+          "calc_pct": 0.2252,
+          "published_pct": 0.23,
+          "pass": true
+        },
+        {
+          "type": "split",
+          "date": "2007-05-11",
+          "f": 3.9939,
+          "continuity": 0.999099,
+          "published_pct": -0.09,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 5148,
+        "mismatch": 0,
+        "within_tol": 5148,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.016926201760314452
+      },
+      "v1_ok_dates": [
+        "2006-01-24",
+        "2006-03-13",
+        "2007-05-11",
+        "2007-06-25",
+        "2008-12-19",
+        "2009-08-17",
+        "2010-10-20",
+        "2011-12-20",
+        "2014-07-17",
+        "2015-01-13",
+        "2016-12-12",
+        "2017-08-28",
+        "2018-09-19",
+        "2019-09-24",
+        "2020-08-10",
+        "2021-12-16"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 16,
+        "xalpha_events": 15,
+        "only_in_akshare": [
+          "2018-09-19"
+        ],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [
+          "2018-09-19"
+        ],
+        "unverified_extra": [],
+        "xa_price_rows": 5127,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "160505",
+      "rows": 5359,
+      "first": "2005-01-06",
+      "last": "2026-12-31",
+      "n_dividends": 18,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 1025.94,
+      "cum_nav_total_return_pct": 458.0,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2005-08-18",
+          "D": 0.021,
+          "calc_pct": -2.1521,
+          "published_pct": -2.1521,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-02-15",
+          "D": 0.02,
+          "calc_pct": 0.3661,
+          "published_pct": 0.3661,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-04-21",
+          "D": 0.05,
+          "calc_pct": 0.9284,
+          "published_pct": 0.9284,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2006-12-18",
+          "D": 0.83,
+          "calc_pct": 0.7579,
+          "published_pct": 0.7579,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-12-13",
+          "D": 0.54,
+          "calc_pct": -2.0306,
+          "published_pct": -2.0306,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2009-04-01",
+          "D": 0.12,
+          "calc_pct": 1.4643,
+          "published_pct": 1.4643,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-01-19",
+          "D": 0.064,
+          "calc_pct": -0.1469,
+          "published_pct": -0.1469,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-01-20",
+          "D": 0.083,
+          "calc_pct": -2.9492,
+          "published_pct": -2.9492,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2012-01-17",
+          "D": 0.088,
+          "calc_pct": 3.6122,
+          "published_pct": 3.6122,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-01-17",
+          "D": 0.022,
+          "calc_pct": -1.1448,
+          "published_pct": -1.1448,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-01-20",
+          "D": 0.053,
+          "calc_pct": -0.5376,
+          "published_pct": -0.5376,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-01-20",
+          "D": 0.167,
+          "calc_pct": 1.3663,
+          "published_pct": 1.3663,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2016-01-19",
+          "D": 1.046,
+          "calc_pct": 2.1842,
+          "published_pct": 2.1842,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-01-13",
+          "D": 0.429,
+          "calc_pct": -0.5018,
+          "published_pct": -0.5018,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-01-31",
+          "D": 0.36,
+          "calc_pct": -0.1883,
+          "published_pct": -0.1883,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-10-23",
+          "D": 0.2,
+          "calc_pct": -0.2446,
+          "published_pct": -0.2446,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-01-19",
+          "D": 0.321,
+          "calc_pct": -1.0922,
+          "published_pct": -1.09,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2022-01-17",
+          "D": 0.281,
+          "calc_pct": 1.4569,
+          "published_pct": 1.46,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 5358,
+        "mismatch": 0,
+        "within_tol": 5358,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.005000000000008886
+      },
+      "v1_ok_dates": [
+        "2005-08-18",
+        "2006-02-15",
+        "2006-04-21",
+        "2006-12-18",
+        "2007-12-13",
+        "2009-04-01",
+        "2010-01-19",
+        "2011-01-20",
+        "2012-01-17",
+        "2013-01-17",
+        "2014-01-20",
+        "2015-01-20",
+        "2016-01-19",
+        "2017-01-13",
+        "2018-01-31",
+        "2019-10-23",
+        "2021-01-19",
+        "2022-01-17"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 18,
+        "xalpha_events": 18,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 5337,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "110022",
+      "rows": 3958,
+      "first": "2010-08-20",
+      "last": "2026-12-31",
+      "n_dividends": 0,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 215.7,
+      "cum_nav_total_return_pct": 215.7,
+      "v1_events": [],
+      "v1_fail": [],
+      "v2": {
+        "checked": 3957,
+        "mismatch": 0,
+        "within_tol": 3957,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.02887240356085119
+      },
+      "v1_ok_dates": [],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 0,
+        "xalpha_events": 0,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 3945,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "260108",
+      "rows": 4988,
+      "first": "2006-06-28",
+      "last": "2026-12-31",
+      "n_dividends": 7,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 353.33,
+      "cum_nav_total_return_pct": 240.1,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2007-01-31",
+          "D": 0.12,
+          "calc_pct": -6.0482,
+          "published_pct": -6.0482,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2007-07-17",
+          "D": 1.23,
+          "calc_pct": 1.5928,
+          "published_pct": 1.5928,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2010-12-16",
+          "D": 0.01,
+          "calc_pct": -0.7835,
+          "published_pct": -0.7835,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2016-01-21",
+          "D": 0.007,
+          "calc_pct": -3.8961,
+          "published_pct": -3.8961,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-01-19",
+          "D": 0.17,
+          "calc_pct": -1.7464,
+          "published_pct": -1.7464,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-01-15",
+          "D": 0.1,
+          "calc_pct": 0.2606,
+          "published_pct": 0.2606,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2021-01-13",
+          "D": 0.17,
+          "calc_pct": -2.0402,
+          "published_pct": -2.04,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 4987,
+        "mismatch": 0,
+        "within_tol": 4987,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.005000000000008886
+      },
+      "v1_ok_dates": [
+        "2007-01-31",
+        "2007-07-17",
+        "2010-12-16",
+        "2016-01-21",
+        "2018-01-19",
+        "2020-01-15",
+        "2021-01-13"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 7,
+        "xalpha_events": 7,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 4967,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "519069",
+      "rows": 4343,
+      "first": "2009-01-23",
+      "last": "2026-12-31",
+      "n_dividends": 11,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 636.03,
+      "cum_nav_total_return_pct": 375.2,
+      "v1_events": [
+        {
+          "type": "div",
+          "date": "2010-03-22",
+          "D": 0.08,
+          "calc_pct": 0.8312,
+          "published_pct": 0.8312,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-03-18",
+          "D": 0.09,
+          "calc_pct": 0.1199,
+          "published_pct": 0.1199,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2011-12-02",
+          "D": 0.3,
+          "calc_pct": -0.7902,
+          "published_pct": -0.7902,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2013-01-23",
+          "D": 0.01,
+          "calc_pct": 0.5569,
+          "published_pct": 0.5569,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2014-01-20",
+          "D": 0.036,
+          "calc_pct": -0.8621,
+          "published_pct": -0.8621,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2015-02-13",
+          "D": 0.1,
+          "calc_pct": 1.0157,
+          "published_pct": 1.0157,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2016-03-04",
+          "D": 0.26,
+          "calc_pct": -1.6789,
+          "published_pct": -1.6789,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2017-09-26",
+          "D": 0.552,
+          "calc_pct": -0.1808,
+          "published_pct": -0.1808,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2018-06-04",
+          "D": 0.079,
+          "calc_pct": 0.9762,
+          "published_pct": 0.9762,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2019-06-19",
+          "D": 0.08,
+          "calc_pct": 1.8257,
+          "published_pct": 1.8257,
+          "pass": true
+        },
+        {
+          "type": "div",
+          "date": "2020-10-21",
+          "D": 0.11,
+          "calc_pct": -0.2449,
+          "published_pct": -0.24,
+          "pass": true
+        }
+      ],
+      "v1_fail": [],
+      "v2": {
+        "checked": 4342,
+        "mismatch": 0,
+        "within_tol": 4342,
+        "buildup_exception": 0,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.03617320503332688
+      },
+      "v1_ok_dates": [
+        "2010-03-22",
+        "2011-03-18",
+        "2011-12-02",
+        "2013-01-23",
+        "2014-01-20",
+        "2015-02-13",
+        "2016-03-04",
+        "2017-09-26",
+        "2018-06-04",
+        "2019-06-19",
+        "2020-10-21"
+      ],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 11,
+        "xalpha_events": 11,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 4330,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "017419",
+      "rows": 602,
+      "first": "2023-06-13",
+      "last": "2025-12-19",
+      "n_dividends": 0,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": -3.83,
+      "cum_nav_total_return_pct": -3.83,
+      "v1_events": [],
+      "v1_fail": [],
+      "v2": {
+        "checked": 601,
+        "mismatch": 5,
+        "within_tol": 596,
+        "buildup_exception": 5,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 1.0024057738572623
+      },
+      "v1_ok_dates": [],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 0,
+        "xalpha_events": 0,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 600,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    },
+    {
+      "code": "010850",
+      "rows": 1049,
+      "first": "2021-07-20",
+      "last": "2025-12-17",
+      "n_dividends": 0,
+      "n_splits": 0,
+      "unparsed_events": [],
+      "adj_total_return_pct": 0.7,
+      "cum_nav_total_return_pct": 0.7,
+      "v1_events": [],
+      "v1_fail": [],
+      "v2": {
+        "checked": 1048,
+        "mismatch": 6,
+        "within_tol": 1042,
+        "buildup_exception": 6,
+        "hard_fail": 0,
+        "max_abs_diff_pp": 0.5985634477254642
+      },
+      "v1_ok_dates": [],
+      "v3_xalpha": {
+        "done": true,
+        "xalpha_version": "0.13.0",
+        "akshare_events": 0,
+        "xalpha_events": 0,
+        "only_in_akshare": [],
+        "only_in_xalpha": [],
+        "verified_extra_in_akshare": [],
+        "unverified_extra": [],
+        "xa_price_rows": 1046,
+        "pass": true
+      },
+      "gates": {
+        "v1": true,
+        "v2": true,
+        "v3": true,
+        "v4": "True"
+      }
+    }
+  ]
+}
