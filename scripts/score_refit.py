@@ -33,10 +33,15 @@ if str(ROOT / "src") not in sys.path:
 
 from lt_screener import engine, panel, research, rules as rules_mod, sampling, store  # noqa: E402
 
-RAW_METRICS = ("roe", "gross_margin", "revenue_yoy", "profit_yoy", "pe_ttm", "pb", "market_cap", "close_to_ma250")
+RAW_METRICS = (
+    "roe", "gross_margin", "net_margin", "ocf_to_netprofit", "debt_ratio",
+    "revenue_yoy", "profit_yoy", "pe_ttm", "pb", "dividend_yield",
+    "market_cap", "close_to_ma250",
+)
 FEATS = ("revenue_yoy", "profit_yoy", "roe", "gross_margin", "pe_ttm", "pb", "market_cap")
 H_LABEL = {120: "半年 120d", 250: "1 年 250d", 500: "2 年 500d"}
-DIMS = ("quality", "growth", "valuation")
+DIMS = ("quality", "growth", "valuation", "shareholder")
+DIM_LABEL = {"quality": "质量", "growth": "成长", "valuation": "估值", "shareholder": "股东回报"}
 
 
 # ---------------------------------------------------------------------------
@@ -318,27 +323,38 @@ def agg_spread(rows: list[dict], n_eff: float) -> dict:
 
 
 def fm_dim_coefs(ds: dict, fwd: dict[str, dict[str, float]], dates: list[str]) -> dict[str, list[float]]:
-    """维度分（0-100）的截面回归：每 100 分对应的 h 日超额，逐日估再平均。"""
-    coefs = {"quality": [], "growth": [], "valuation": [], "intercept": []}
+    """维度分（0-100）的截面回归：每 100 分对应的 h 日超额，逐日估再平均。
+
+    维度可用性按日判定（如 2024 年 dividend_yield 无覆盖 → 股东回报维度整维缺席），
+    回归只在当日覆盖率 ≥ 90% 的维度上进行，避免 2024 全被 shareholder 的 None 滤空。
+    """
+    coefs: dict[str, list[float]] = {"intercept": []}
     for d in dates:
         rows = ds["data"].get(d) or []
-        codes, ys, xs = [], [], {k: [] for k in DIMS}
+        if len(rows) < 100:
+            continue
+        avail = [
+            k for k in DIMS
+            if sum(1 for c in rows if c["dims"].get(k) is not None) >= 0.9 * len(rows)
+        ]
+        if not avail:
+            continue
+        ys, xs = [], {k: [] for k in avail}
         for c in rows:
             if c["code"] not in fwd[d] or fwd[d][c["code"]] is None:
                 continue
-            if any(c["dims"].get(k) is None for k in DIMS):
+            if any(c["dims"].get(k) is None for k in avail):
                 continue
-            codes.append(c["code"])
             ys.append(float(fwd[d][c["code"]]))
-            for k in DIMS:
+            for k in avail:
                 xs[k].append((float(c["dims"][k]) - 50.0) / 50.0)
         if len(ys) < 100:
             continue
-        X = [[1.0] * len(ys)] + [xs[k] for k in DIMS]
+        X = [[1.0] * len(ys)] + [xs[k] for k in avail]
         b = ols(X, ys)
         coefs["intercept"].append(b[0])
-        for i, k in enumerate(DIMS):
-            coefs[k].append(b[i + 1])
+        for i, k in enumerate(avail):
+            coefs.setdefault(k, []).append(b[i + 1])
     return coefs
 
 
@@ -409,9 +425,14 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
 
     # 指标覆盖率
     total = ds["total_rows"] or 1
+    zero_metrics = [k for k in RAW_METRICS if ds["cov"].get(k, 0) == 0]
+    v2 = ds["cov"].get("dividend_yield", 0) > 0  # 补指标后新面板（四维生效）
     L.append("## 一、现行评分实际由什么决定（不是它声称的那样）")
     L.append("")
-    L.append("### 1.1 指标覆盖率：质量维度 5 个指标空了 3 个，股息率整列为空")
+    if v2:
+        L.append("### 1.1 指标覆盖率：四个原 0 覆盖指标已接入，但股息率只在 2025–2026 有值")
+    else:
+        L.append("### 1.1 指标覆盖率：质量维度 5 个指标空了 3 个，股息率整列为空")
     L.append("")
     L.append(f"全部 {ds['total_rows']:,} 行快照里各指标非空占比：")
     L.append("")
@@ -422,16 +443,23 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
         "debt_ratio": "质量(30%)", "revenue_yoy": "成长(25%)", "profit_yoy": "成长(25%)", "pe_ttm": "估值(30%)",
         "pb": "估值(30%)", "dividend_yield": "股东回报(15%)", "market_cap": "排雷/未入分", "close_to_ma250": "趋势闸门",
     }
-    for k in ("roe", "gross_margin", "net_margin", "ocf_to_netprofit", "debt_ratio", "revenue_yoy", "profit_yoy",
-              "pe_ttm", "pb", "dividend_yield", "market_cap", "close_to_ma250"):
+    for k in RAW_METRICS:
         n = ds["cov"].get(k, 0)
         L.append(f"| `{k}` | {owner.get(k, '')} | {n:,} | {n / total * 100:.1f}% |")
     L.append("")
-    L.append(
-        "净利率、经营现金流/净利润、资产负债率、股息率全部 **0%** 覆盖。四维打分里「股东回报」整维消失，"
-        "「质量」只剩 ROE + 毛利率两个指标（且这两项的有效权重被重新放大）。"
-        "所以现行的「四维 30/25/30/15」在数据上其实是三维 6 指标。"
-    )
+    if v2:
+        L.append(
+            "四个原 0 覆盖指标已接上数据源（净利率、经营现金流/净利润、资产负债率由财报三表派生；"
+            "股息率由 corporate_actions 现金分红按 365 天滚动窗口计算），质量维度 5 项与股东回报 1 项全部生效。"
+            "但湖的现金分红只覆盖 2024-01-02 起，滚动窗口完整落在覆盖期内的快照从 2025-01 才开始，"
+            "**2024 与 2025–2026 不是同一把尺子**（见 1.2 分段权重表）。"
+        )
+    else:
+        L.append(
+            "净利率、经营现金流/净利润、资产负债率、股息率全部 **0%** 覆盖。四维打分里「股东回报」整维消失，"
+            "「质量」只剩 ROE + 毛利率两个指标（且这两项的有效权重被重新放大）。"
+            "所以现行的「四维 30/25/30/15」在数据上其实是三维 6 指标。"
+        )
     L.append("")
     L.append("### 1.2 实际生效的权重")
     L.append("")
@@ -463,17 +491,50 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     L.append("")
     L.append("| 指标 | 方向 | 有效权重 |")
     L.append("| --- | --- | ---: |")
-    dir_map = {("quality", "roe"): "高好", ("quality", "gross_margin"): "高好", ("growth", "revenue_yoy"): "高好",
-               ("growth", "profit_yoy"): "高好", ("valuation", "pe_ttm"): "低好", ("valuation", "pb"): "低好"}
+    dir_map = {
+        ("quality", "roe"): "高好", ("quality", "gross_margin"): "高好", ("quality", "net_margin"): "高好",
+        ("quality", "ocf_to_netprofit"): "高好", ("quality", "debt_ratio"): "低好",
+        ("growth", "revenue_yoy"): "高好", ("growth", "profit_yoy"): "高好",
+        ("valuation", "pe_ttm"): "低好", ("valuation", "pb"): "低好",
+        ("shareholder", "dividend_yield"): "高好",
+    }
     for dn, f, w, _ in sorted(eff_metric_rows, key=lambda t: -t[2]):
         L.append(f"| `{f}` | {dir_map.get((dn, f), '—')} | **{w * 100:.1f}%** |")
     L.append("")
     share_w = sum(w for dn, f, w, _ in eff_metric_rows if dn == "growth") * 100
-    L.append(
-        f"→ 其中「质量」两指标合计 {eff_dim.get('quality', 0) * 100:.1f}%、「估值」两指标合计 {eff_dim.get('valuation', 0) * 100:.1f}%，"
-        f"合计 **{(eff_dim.get('quality', 0) + eff_dim.get('valuation', 0)) * 100:.0f}%**；"
-        f"唯一在这段样本里有稳定正 IC 的成长维度只占 **{share_w:.1f}%**。"
-    )
+    if v2:
+        # 按信号年份逐段核算维度有效权重（引擎口径：候选池内维度非空占比 ≥ 50% 才参与重归一）
+        L.append("**分红窗口造成的权重分段（按信号年份、候选池口径核算）**：")
+        L.append("")
+        L.append("| 信号年份 | 有候选快照数 | 维度有效权重 | 与 2025–2026 同尺？ |")
+        L.append("| --- | ---: | --- | --- |")
+        segs: dict[str, str] = {}
+        for yr in sorted({d[:4] for d, rows in ds["data"].items() if rows}):
+            crows = [c for d, rows in ds["data"].items() if d[:4] == yr for c in rows]
+            if not crows:
+                continue
+            y_avail = [
+                k for k in dims_cfg
+                if sum(1 for c in crows if c["dims"].get(k) is not None) >= 0.5 * len(crows)
+            ]
+            y_tot = sum(wdim[a] for a in y_avail) or 1.0
+            txt = " · ".join(f"{DIM_LABEL.get(k, k)} {wdim[k] / y_tot * 100:.1f}%" for k in y_avail)
+            segs[yr] = txt
+            L.append(
+                f"| {yr} | {sum(1 for d, rows in ds["data"].items() if d[:4] == yr and rows)} | {txt} | "
+                f"{'是' if '股东回报' in txt else '否（三维重归一）'} |"
+            )
+        L.append("")
+        L.append(
+            "→ 分红率只在 2025–2026 参与打分，2024 年仍是三维重归一（质量 35.3 / 成长 29.4 / 估值 35.3），"
+            "2025–2026 才是设计上的四维 30/25/30/15。**跨年对比时不能把 2024 与 2025+ 当成同一套评分**。"
+        )
+    else:
+        L.append(
+            f"→ 其中「质量」两指标合计 {eff_dim.get('quality', 0) * 100:.1f}%、「估值」两指标合计 {eff_dim.get('valuation', 0) * 100:.1f}%，"
+            f"合计 **{(eff_dim.get('quality', 0) + eff_dim.get('valuation', 0)) * 100:.0f}%**；"
+            f"唯一在这段样本里有稳定正 IC 的成长维度只占 **{share_w:.1f}%**。"
+        )
     L.append("")
 
     # ---------- 归因：IC 表 ----------
@@ -487,8 +548,9 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     L.append(hdr)
     L.append(sep)
     audit_names: list[tuple[str, str]] = (
-        [(f"指标 `{k}`", k) for k in RAW_METRICS] + [("维度 质量", "dim:quality"), ("维度 成长", "dim:growth"),
-                                                       ("维度 估值", "dim:valuation"), ("**综合分**", "score")]
+        [(f"指标 `{k}`", k) for k in RAW_METRICS]
+        + [(f"维度 {DIM_LABEL[k]}", f"dim:{k}") for k in DIMS]
+        + [("**综合分**", "score")]
     )
     ic_cache: dict[tuple[int, str], dict] = {}
     for h in horizons:
@@ -585,7 +647,10 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
                 x = float(fwd[d][c["code"]])
                 dec[g].append(x)
                 day_dec[g].append(x)
-                for k in ("roe", "gross_margin", "revenue_yoy", "profit_yoy", "pe_ttm", "pb", "market_cap"):
+                prof_keys = ("roe", "gross_margin", "net_margin", "dividend_yield", "revenue_yoy", "profit_yoy",
+                             "pe_ttm", "pb", "market_cap") if v2 else (
+                    "roe", "gross_margin", "revenue_yoy", "profit_yoy", "pe_ttm", "pb", "market_cap")
+                for k in prof_keys:
                     v = c["metrics"].get(k)
                     if v is not None:
                         prof.setdefault((g, k), []).append(float(v))
@@ -605,17 +670,24 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
                 band_info[h][f"{lo}-{hi}"] = {"mean": st["mean"], "t": st["t"], "pos": sum(1 for x in v if x > 0), "n": len(v)}
         L.append(f"**{H_LABEL.get(h, h)}：D1=最高分 10% … D10=最低分 10%（画像为各组分组的全样本中位数）**")
         L.append("")
-        L.append("| 分组 | 平均超额 | 相对候选池为正的信号日 | 中位ROE | 中位毛利率 | 中位营收增速 | 中位净利增速 | 中位PE | 中位PB | 中位市值(亿) |")
-        L.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        if v2:
+            L.append("| 分组 | 平均超额 | 相对候选池为正的信号日 | 中位ROE | 中位毛利率 | 中位净利率 | 中位股息率 | 中位营收增速 | 中位净利增速 | 中位PE | 中位PB | 中位市值(亿) |")
+            L.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        else:
+            L.append("| 分组 | 平均超额 | 相对候选池为正的信号日 | 中位ROE | 中位毛利率 | 中位营收增速 | 中位净利增速 | 中位PE | 中位PB | 中位市值(亿) |")
+            L.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for g in range(10):
             v = dec[g]
             dd = dec_days[g]
             med = lambda k: statistics.median(prof[(g, k)]) if prof.get((g, k)) else float("nan")  # noqa: E731
-            L.append(
+            head = (
                 f"| D{g + 1}{'（最高）' if g == 0 else ('（最低）' if g == 9 else '')} | {mean(v) * 100:+.2f}% | "
                 f"{sum(1 for x in dd if x > 0)}/{len(dd)} | {med('roe'):.1f} | {med('gross_margin'):.1f} | "
-                f"{med('revenue_yoy'):+.1f} | {med('profit_yoy'):+.1f} | {med('pe_ttm'):.1f} | {med('pb'):.2f} | "
-                f"{med('market_cap') / 1e8:.0f} |"
+            )
+            mid = f"{med('net_margin'):.1f} | {med('dividend_yield'):.2f}% | " if v2 else ""
+            L.append(
+                head + mid + f"{med('revenue_yoy'):+.1f} | {med('profit_yoy'):+.1f} | "
+                f"{med('pe_ttm'):.1f} | {med('pb'):.2f} | {med('market_cap') / 1e8:.0f} |"
             )
         L.append("")
     if band_info:
@@ -634,10 +706,11 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     # ---------- FM 回归 ----------
     L.append("### 1.6 用回归反推「数据眼里的权重」：维度分截面回归（Fama-MacBeth）")
     L.append("")
-    L.append("每个信号日做 `fwd_excess ~ 质量分 + 成长分 + 估值得分`（分数中心化 /50，系数读作「每 100 分对应的 h 日超额」），逐日估再平均：")
+    L.append("每个信号日做 `fwd_excess ~ 各维度分`（分数中心化 /50，系数读作「每 100 分对应的 h 日超额」），逐日估再平均；")
+    L.append("当日未覆盖的维度不进入回归（如 2024 年无股息率 → 股东回报维度缺席）：")
     L.append("")
-    L.append("| 持有期 | 样本 | 质量 β（t_eff） | 成长 β（t_eff） | 估值 β（t_eff） | 正系数日：质/成/估 |")
-    L.append("| --- | --- | ---: | ---: | ---: | --- |")
+    L.append("| 持有期 | 样本 | " + " | ".join(f"{DIM_LABEL[k]} β（t_eff）" for k in DIMS) + " | 正系数日（各可用维度） |")
+    L.append("| --- | --- | " + " | ".join("---:" for _ in DIMS) + " | --- |")
     fm_store: dict[tuple[int, str], dict] = {}
     for h in [x for x in horizons if x in (120, 250)]:
         fwd = fwd_by_h[h]
@@ -646,23 +719,40 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
             if not sub:
                 continue
             co = fm_dim_coefs(ds, fwd, sub)
-            st = {"n": len(co["quality"])}
+            avail_k = [k for k in DIMS if co.get(k)]
+            if not avail_k:
+                continue
+            st = {"n": len(co[avail_k[0]])}
             line = f"| {H_LABEL.get(h, h)} | {tag}（n={st['n']}） |"
             for k in DIMS:
-                v = co[k]
+                if k not in avail_k:
+                    line += " — |"
+                    continue
                 ne = sampling.effective_n(sub, h, bidx)["n_eff"] if len(sub) >= 2 else 1.0
-                mt = research._mean_test(v, ne)
+                mt = research._mean_test(co[k], ne)
                 st[k] = (mt["mean"], mt["t"])
                 line += f" {mt['mean'] * 100:+.2f}% ({mt['t']:+.2f}) |"
-            line += " " + " · ".join(f"{sum(1 for x in co[k] if x > 0)}/{len(co[k])}" for k in DIMS) + " |"
+            line += " " + " · ".join(f"{DIM_LABEL[k]} {sum(1 for x in co[k] if x > 0)}/{len(co[k])}" for k in avail_k) + " |"
             L.append(line)
             fm_store[(h, tag)] = st
     L.append("")
-    L.append(
-        "> 现行配置把权重写成 质量 30 : 成长 25 : 估值 30（有效 35.3 : 29.4 : 35.3），"
-        "而截面回归在这段样本给出的符号是：**质量 ≈ 0 到负、估值（正分=便宜）1 年期为负、成长唯一稳定为正**。"
-        "即权重的「大小」和「方向」两边都对不上。"
-    )
+    fm120 = fm_store.get((120, "全样本"), {})
+    fm250 = fm_store.get((250, "全样本"), {})
+    if v2:
+        L.append(
+            "> 补指标后设计权重为 质量 30 : 成长 25 : 估值 30 : 股东回报 15（2024 年股东回报缺席 → 35.3 : 29.4 : 35.3）。"
+            f"半年维度 β：质量 {fm120.get('quality', (0, 0))[0] * 100:+.2f}%、成长 {fm120.get('growth', (0, 0))[0] * 100:+.2f}%、"
+            f"估值 {fm120.get('valuation', (0, 0))[0] * 100:+.2f}%、股东回报 {fm120.get('shareholder', (0, 0))[0] * 100:+.2f}%；"
+            f"1 年：质量 {fm250.get('quality', (0, 0))[0] * 100:+.2f}%、成长 {fm250.get('growth', (0, 0))[0] * 100:+.2f}%、"
+            f"估值 {fm250.get('valuation', (0, 0))[0] * 100:+.2f}%、股东回报 {fm250.get('shareholder', (0, 0))[0] * 100:+.2f}%。"
+            "看 β 的符号与 t 值，而不是仅看全样本均值。"
+        )
+    else:
+        L.append(
+            "> 现行配置把权重写成 质量 30 : 成长 25 : 估值 30（有效 35.3 : 29.4 : 35.3），"
+            "而截面回归在这段样本给出的符号是：**质量 ≈ 0 到负、估值（正分=便宜）1 年期为负、成长唯一稳定为正**。"
+            "即权重的「大小」和「方向」两边都对不上。"
+        )
     L.append("")
 
     # 特征级 FM（合并三个年份块，简单看）
@@ -738,7 +828,13 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
             f"- 把金融股从 Top 组合里剔除后，Top{top_n} 相对候选池的超额 {m_ex['mean'] * 100:+.2f}%（t_eff {m_ex['t']:+.2f}）；"
             f"每个一级行业最多取 2 只（行业上限）后 {m_c2['mean'] * 100:+.2f}%（t_eff {m_c2['t']:+.2f}）。（半年期）"
         )
-    L.append("- 结论：不是「全都买在金融」的行业集中问题，而是**打分的方向本身**在这段样本里偏向了跑输的风格（便宜、高毛利、成熟）。")
+    if "m_ex" in locals():
+        L.append(
+            f"- 结论：行业集中不是主因——剔除金融与行业封顶后超额分别为 {m_ex['mean'] * 100:+.2f}% / "
+            f"{m_c2['mean'] * 100:+.2f}%（半年期），方向与原先「金融拖累」的直觉不同；关键是维度方向与风格随年份切换。"
+        )
+    else:
+        L.append("- 结论：不是单一行业的集中问题，而是打分方向与风格切换的匹配问题。")
     L.append("")
 
     # ---------- 重构实验 ----------
@@ -1004,33 +1100,73 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     g5_late = _late(120, "G5 G2 + 高PB/高PE(反向估值)")
     g2_late_txt = " / ".join(f"{x:+.1f}%" for x in g2_late) if g2_late else "—"
     g5_late_txt = " / ".join(f"{x:+.1f}%" for x in g5_late) if g5_late else "—"
+    def _ic_txt(key: str) -> str:
+        return " / ".join(
+            f"{ic_cache[(h, key)]['mean']:+.3f}" if ic_cache.get((h, key)) else "—"
+            for h in horizons
+        )
+
+    def _beta_txt(h: int, k: str) -> str:
+        st = fm_store.get((h, "全样本"), {}).get(k)
+        return f"{st[0] * 100:+.2f}%（t {st[1]:+.2f}）" if st else "—"
+
     L.append("### 4.1 能反推出什么：逻辑不合理是具体的，不是一句「模型不行」")
     L.append("")
+    if v2:
+        L.append(
+            "1. **四个 0 覆盖指标已接上，但「一把尺子」还没统一**：net_margin / ocf_to_netprofit / debt_ratio / dividend_yield "
+            f"覆盖率分别为 {ds['cov']['net_margin'] / total * 100:.1f}% / {ds['cov']['ocf_to_netprofit'] / total * 100:.1f}% / "
+            f"{ds['cov']['debt_ratio'] / total * 100:.1f}% / {ds['cov']['dividend_yield'] / total * 100:.1f}%；"
+            "前三项激活了资产负债率与现金流背离两条排雷，候选池大幅收敛。但分红窗口只覆盖 2025–2026，"
+            "2024 年仍是三维 35.3/29.4/35.3，2025–2026 才是四维 30/25/30/15（见 1.2 分段表）。"
+        )
+    else:
+        L.append(
+            "1. **数据缺口让「四维」变成「三维六指标」**：净利率、经营现金流/净利润、资产负债率、股息率 0% 覆盖；"
+            "质量维度实际只剩 ROE + 毛利率，实际权重被抬到 35.3%，股东回报整维消失。规则文件与实际公式已不是同一回事。"
+        )
     L.append(
-        "1. **数据缺口让「四维」变成「三维六指标」**：净利率、经营现金流/净利润、资产负债率、股息率 0% 覆盖；"
-        "质量维度实际只剩 ROE + 毛利率，实际权重被抬到 35.3%，股东回报整维消失。规则文件与实际公式已不是同一回事。"
+        f"2. **高权重维度方向与收益不匹配**：毛利率 IC 为 {_ic_txt('gross_margin')}、ROE 为 {_ic_txt('roe')}（半年/1 年/2 年）；"
+        f"估值（正分=便宜）维度 β 半年 {_beta_txt(120, 'valuation')}、1 年 {_beta_txt(250, 'valuation')}，"
+        f"质量维度 β 半年 {_beta_txt(120, 'quality')}、1 年 {_beta_txt(250, 'quality')}；"
+        f"估值维度 IC {_ic_txt('dim:valuation')}、股东回报 IC {_ic_txt('dim:shareholder')}。"
+        "按指标拆解看，高毛利/高 ROE 一端持续拖累，而「便宜」与「高股息」只是阶段性有效。"
+    )
+    sc120 = ic_cache.get((120, "score"))
+    sc_tag = (
+        f"综合分半年 IC {sc120['mean']:+.3f}（t_eff {sc120['t']:+.2f}，{sc120['pos']}/{sc120['n']} 日为正），"
+        f"1/2 年为 {_ic_txt('score').split(' / ')[1]}/{_ic_txt('score').split(' / ')[2]}"
+        if sc120 else f"综合分 IC {_ic_txt('score')}"
     )
     L.append(
-        "2. **两个高权重维度的方向在这段样本里是反的**：毛利率/ROE 的高位组（D9/D10）未来超额最差（毛利率 D10 半年 −1.60%、1 年 −2.86%）；"
-        "「低 PE/PB=高分」在 1 年期反转（低 PB 组 D1 1 年 −0.8%，高 PB 组 D10 +15.2%，D10−D1 +15.9pp）；"
-        "截面回归里质量 β≈0 到负、估值 β（正分=便宜）1 年期为负。"
+        f"3. **跨年偏正的因子权重仍偏低、且被行业中性稀释**：营收增速 IC {_ic_txt('revenue_yoy')}、"
+        f"净利增速 {_ic_txt('profit_yoy')}、成长维度 IC {_ic_txt('dim:growth')}；{sc_tag}。"
+        "排名相关性存在，但不等于最高分位能稳定跑赢次高分位。"
+    )
+    b120 = band_info.get(120, {})
+    b010 = b120.get("0-10")
+    b1030 = b120.get("10-30")
+    band_desc = (
+        f"最高分 0–10% 带 {b010['mean'] * 100:+.2f}%（t {b010['t']:+.2f}），10–30% 带 "
+        f"{b1030['mean'] * 100:+.2f}%（t {b1030['t']:+.2f}）"
+        if b010 and b1030 else "见 1.5 分位带表"
     )
     L.append(
-        "3. **唯一跨年稳定为正的因子被压到最小**：营收增速是唯一在两个持有期都单调、分年份多数为正的因子"
-        "（1 年 D10−D1 +22.2pp，IC +0.089），但只占 14.7% 有效权重；行业中性 + 与净利各半把成长维度 IC 稀释到 +0.020"
-        "（只在行业内排队，丢掉了「哪些行业整体在增长」的信息；净利增速本身也弱得多，IC 仅 +0.049）。"
+        f"4. **分数是线性的，但收益不是**：{band_desc}；Top{top_n} 相对候选池等权 "
+        f"{st120.get('mean', 0) * 100:+.2f}%（半年）。分数排序并非单调递增：最高分带反而不如次高带，"
+        "现行分数更接近「避雷器」（底部差）+「中段优选」，不是稳定的「极值选股器」。"
+    )
+    ex_txt = (
+        f"剔除金融 {m_ex['mean'] * 100:+.2f}%（t {m_ex['t']:+.2f}）、行业封顶 2 只 {m_c2['mean'] * 100:+.2f}%（t {m_c2['t']:+.2f}）"
+        if "m_ex" in locals() else "见 1.7"
     )
     L.append(
-        "4. **分数是线性的，但收益不是**：综合分 D1（最高分 10%）平均超额并不比 D2–D8 高，"
-        "Top30 相对候选池等权为负；只有最低分位的 D10 明显差。即现行分数是「避雷器」（底部差），不是「选股器」（顶部不平）。"
+        f"5. **行业集中不是主因**：Top{top_n} 金融（48/49）平均占 {mean(fin_share) * 100:.1f}%；"
+        f"{ex_txt}。问题在方向与风格，不是某一个行业拖累。"
     )
     L.append(
-        "5. **行业集中不是解释**：Top30 里金融占约两成，但剔除金融、或每行业封顶 2 只后超额仍为负；"
-        "问题是方向与风格，而不是某一个行业拖累。"
-    )
-    L.append(
-        "6. **趋势闸门内「越强越好」也不成立**：候选都已过 close_to_ma250≥0.97 的门槛，但闸门内该比值越高，未来超额越低"
-        "（IC −0.097 / −0.085 / −0.069，半年/1 年/2 年；1 年期正 IC 仅 1/23）。闸门作为「准入」有效，但不应再做「越强越加分」。"
+        f"6. **趋势闸门内「越强越好」不成立**：close_to_ma250 IC {_ic_txt('close_to_ma250')}（半年/1 年/2 年）。"
+        "闸门作为「准入」有效，但闸门内不应再按越强越加分。"
     )
     L.append("")
     L.append("### 4.2 按数据重拟合能不能解决：能拟合，但不稳")
@@ -1042,19 +1178,21 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
         f" 改为 **{g2_120.get('mean', 0) * 100:+.2f}%（t_eff {g2_120.get('t', 0):+.2f}）/ {g2_250.get('mean', 0) * 100:+.2f}%（{g2_250.get('t', 0):+.2f}）/ "
         f"{g2_500.get('mean', 0) * 100:+.2f}%（{g2_500.get('t', 0):+.2f}）**，幅度很大。"
     )
+    late_dates = sorted({r["date"] for r in spread_rows(variant_scores[best_name], fwd_by_h[120], top_n)
+                         if r["date"] >= "2026-04-01"}) if 120 in fwd_by_h else []
+    late_tag = f"2026 年 4 月起的 {len(late_dates)} 个信号日（{'、'.join(late_dates)}）" if late_dates else "2026 年后半段"
     L.append(
-        f"- 但它是 **2024–2025 成长/科技行情**的产物：分年份（半年期）"
+        f"- 分年份（半年期）"
         + " ".join(f"{y}:{v * 100:+.1f}%" for y, v in g2_120.get("by_year", {}).items())
-        + f"；2026 年 4–6 月三个信号日分别 {g2_late_txt}（见 2.2 表）。"
+        + f"；{late_tag}分别 {g2_late_txt}（见 2.2 表）。"
     )
     L.append(
         f"- 加上「高 PB/高 PE」的反向估值（G5）全样本更强（半年 {g5_120.get('mean', 0) * 100:+.2f}%），"
-        f"但 2026 年 4–6 月同样为 {g5_late_txt}，其 2026 年正收益全部来自 1–3 月的顶部冲高；"
-        "抽查 2025-07 ~ 2026-06 的 Top 名单，集中在光模块、半导体、PCB 等科技硬件。"
+        f"但同一后段同样为 {g5_late_txt}；静态押注成长/贵股在风格切换时会集中回撤。"
     )
     L.append(
-        f"- **网格检验**：{n_combo} 组权重组里，满足「三年信号年份半年期都为正 且 1 年期为正」的有 **{len(robust)} 组**。"
-        "没有静态权重能同时适配 2024–2025 与 2026 两段风格。"
+        f"- **网格检验**：{n_combo} 组权重组里，满足「三年信号年份半年期都为正 且 1 年期为正」的有 **{len(robust)} 组**"
+        + ("，且集中在几乎纯成长（Q/V/S=0）或低质量低估值权重，仍是单一风格押注。" if robust else "，没有静态权重能同时适配各年风格。")
     )
     oos_g2 = oos_store.get(best_name)
     oos_g5 = oos_store.get("G5 G2 + 高PB/高PE(反向估值)")
@@ -1080,12 +1218,20 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
         "1. **不要用这段样本的收益去静态替换默认权重**。把成长调到 60–100%、估值反向，本质是押注 2024–2025 成长风格；"
         "样本里已经出现了 2026 Q2 的反噬。默认 `config/rules.json` 建议保持，或至少只做「影子组合」跟踪。"
     )
-    L.append(
-        "2. **先修口径不实的部分（与收益无关，纯正确性）**："
-        "① 规则里声明但 0 覆盖的指标（net_margin/ocf_to_netprofit/debt_ratio/dividend_yield）要么补数据源，要么从 `rules.json` 移除并写明「暂无数据」；"
-        "② 若保留质量维度，需知道它当前=ROE 60% + 毛利率 40%，且毛利率高位组是负超额（顶部反选）；"
-        "③ 估值维度「线性奖励便宜」与 1 年实证反向，建议改为「只惩罚极端贵 + 中段给中性分」，不要再奖励最便宜的一端。"
-    )
+    if v2:
+        L.append(
+            "2. **口径已经补齐，下一步修「一把尺子」与非线性**："
+            "① 在报告与验收里明示 2024（三维）与 2025–2026（四维）权重分段，避免跨年对比误读；"
+            "② 补指标后排雷把候选池从 50,406 收敛到 31,030，需检查小池子下的尾部集中度与换手；"
+            "③ 估值维度「线性奖励便宜」与 1 年实证反向，改为「只惩罚极端贵 + 中段给中性分」的影子口径观察。"
+        )
+    else:
+        L.append(
+            "2. **先修口径不实的部分（与收益无关，纯正确性）**："
+            "① 规则里声明但 0 覆盖的指标（net_margin/ocf_to_netprofit/debt_ratio/dividend_yield）要么补数据源，要么从 `rules.json` 移除并写明「暂无数据」；"
+            "② 若保留质量维度，需知道它当前=ROE 60% + 毛利率 40%，且毛利率高位组是负超额（顶部反选）；"
+            "③ 估值维度「线性奖励便宜」与 1 年实证反向，建议改为「只惩罚极端贵 + 中段给中性分」，不要再奖励最便宜的一端。"
+        )
     L.append(
         "3. **允许维度级行业中性开关**：成长维度改全市场百分位，是对「唯一跨年份稳定因子」的识别修正（营收增速 FM 系数在 2024/2025/2026 都为正）；"
         "但目前样本仍不足，建议以影子评分验证 2–4 个季度再决定。"
@@ -1107,9 +1253,14 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     L.append("")
     L.append("### 4.4 局限")
     L.append("")
+    ne_desc = []
+    for h in horizons:
+        fwd_h = fwd_by_h.get(h) or {}
+        dv = sorted(d for d in fwd_h if len([c for c in fwd_h[d] if fwd_h[d][c] is not None]) >= 30 and ds["data"].get(d))
+        ne_desc.append(f"{len(dv)} 日 / n_eff {sampling.effective_n(dv, h, bidx)['n_eff']:.2f}（{H_LABEL.get(h, str(h) + 'd')}）")
     L.append(
-        "- 只有 36 个可评估信号日（2024-01 ~ 2026-06 对半年期），月度窗口重叠使有效样本仅 5.35（半年）/ 2.26（1 年）/ 1.17（2 年）；"
-        "任何「显著」都不存在，本文所有比较都是同一批样本上的相对大小，不是统计证明。"
+        "- 可评估信号日有限且月度窗口重叠：" + "；".join(ne_desc)
+        + "。t_eff 只能作名义参考，本文所有比较都是同一批样本上的相对大小，不是统计证明。"
     )
     L.append(
         "- 回放未计交易费用/滑点/涨跌停/停牌，等权组合与真实可执行组合存在差异；"
@@ -1135,34 +1286,50 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     v0_t = " / ".join(f"{s['t']:+.2f}" for s in v0_s if s)
     g2_txt = " / ".join(f"{s['mean'] * 100:+.2f}%" for s in g2_s if s)
     g2_t = " / ".join(f"{s['t']:+.2f}" for s in g2_s if s)
+    if v2:
+        sum_lines.append(
+            f"1. **现行分数实际是什么**：4 个原 0 覆盖指标已接入，11 项指标生效（{eff_desc}）；"
+            "但分红窗口只覆盖 2025–2026，2024 年有效权重为 质量 35.3 / 成长 29.4 / 估值 35.3，"
+            "2025–2026 才是设计上的 30/25/30/15，跨年不是同一把尺子。"
+        )
+        sum_lines.append(
+            f"2. **高权重维度方向与收益仍不匹配**：毛利率 IC {_ic_txt('gross_margin')}、ROE {_ic_txt('roe')}；"
+            f"质量 β 半年 {_beta_txt(120, 'quality')}、1 年 {_beta_txt(250, 'quality')}，"
+            f"估值（正分=便宜）β 1 年 {_beta_txt(250, 'valuation')}。"
+        )
+        sum_lines.append(
+            f"3. **营收增速依然是唯一跨年偏正的因子**：IC {_ic_txt('revenue_yoy')}，但成长维度权重仅 25%（2025–2026）/ 29.4%（2024），"
+            f"行业中性 + 与净利各半把成长维度 IC 稀释到 {_ic_txt('dim:growth')}。"
+        )
+    else:
+        sum_lines.append(
+            f"1. **现行分数实际是什么**：{eff_desc}——净利率、经营现金流/净利润、资产负债率、股息率 0% 覆盖，"
+            "股东回报整维消失、质量维度实际只剩 ROE+毛利率（有效权重被抬到 35.3%），四维变三维六指标。"
+        )
+        sum_lines.append(
+            "2. **两个高权重维度的方向在这段样本里是反的**：毛利率/ROE 高位组未来超额最差（毛利率 D10 半年 −1.60%、1 年 −2.86%）；"
+            "「低 PE/PB=高分」1 年期反转（低 PB 组 D1 1 年 −0.8% vs 高 PB 组 D10 +15.2%）；截面回归质量 β≈0、估值 β（正分=便宜）1 年期为负。"
+        )
+        sum_lines.append(
+            "3. **唯一跨年稳定为正的因子被压到最小**：营收增速（1 年 D10−D1 +22.2pp、IC +0.089）只占 14.7% 有效权重；"
+            "行业中性 + 与净利各半把成长维度 IC 稀释到 +0.020。"
+        )
     sum_lines.append(
-        f"1. **现行分数实际是什么**：{eff_desc}——净利率、经营现金流/净利润、资产负债率、股息率 0% 覆盖，"
-        "股东回报整维消失、质量维度实际只剩 ROE+毛利率（有效权重被抬到 35.3%），四维变三维六指标。"
-    )
-    sum_lines.append(
-        "2. **两个高权重维度的方向在这段样本里是反的**：毛利率/ROE 高位组未来超额最差（毛利率 D10 半年 −1.60%、1 年 −2.86%）；"
-        "「低 PE/PB=高分」1 年期反转（低 PB 组 D1 1 年 −0.8% vs 高 PB 组 D10 +15.2%）；截面回归质量 β≈0、估值 β（正分=便宜）1 年期为负。"
-    )
-    sum_lines.append(
-        "3. **唯一跨年稳定为正的因子被压到最小**：营收增速（1 年 D10−D1 +22.2pp、IC +0.089）只占 14.7% 有效权重；"
-        "行业中性 + 与净利各半把成长维度 IC 稀释到 +0.020。"
-    )
-    sum_lines.append(
-        f"4. **综合分是避雷器不是选股器**：最低分位 D10 明显差，但最高分 D1 并不优于 D2–D8；Top{top_n} 相对候选池等权为负"
-        f"（{v0_txt}，半年/1 年/2 年，t_eff {v0_t}）。"
+        f"4. **综合分是避雷器不是选股器**：最低分位 D10 明显差，但最高分 D1 并不优于 D2–D8；Top{top_n} 相对候选池等权 "
+        f"{v0_txt}（半年/1 年/2 年，t_eff {v0_t}）。"
     )
     wf_txt = (
         f"滚动前向拟合 {wf_store['n']} 个测试日仅 {wf_store['mean'] * 100:+.2f}%（t_eff {wf_store['t']:+.2f}）"
         if wf_store else "滚动前向拟合见 3.2"
     )
     sum_lines.append(
-        f"5. **按数据重拟合能大幅改善全样本，但不稳**：成长全市场百分位（营收3:净利1）把 Top{top_n}−候选池改为 "
-        f"{g2_txt}（t_eff {g2_t}），但 2026 年 4–6 月为 {g2_late_txt}；{n_combo} 组权重网格中 **{len(robust)} 组**"
+        f"5. **按数据重拟合能改善全样本，但不稳**：成长全市场百分位（营收3:净利1）把 Top{top_n}−候选池改为 "
+        f"{g2_txt}（t_eff {g2_t}），{late_tag}为 {g2_late_txt}；{n_combo} 组权重网格中 **{len(robust)} 组**"
         f"能在 2024/2025/2026 三个信号年份半年期都为正且 1 年期为正；{wf_txt}。"
     )
     sum_lines.append(
-        "6. **建议**：不静态替换默认权重（那是押注 2024–2025 成长风格，样本内已出现 2026Q2 反噬）；先修口径"
-        "（0 覆盖指标、维度级行业中性开关、估值只罚极端贵）；把综合分定位为「避开底部 D10」的风控排序，而不是「从最高分里挑 Top」。"
+        "6. **建议**：不静态替换默认权重；先明确分红权重分段、把「维度级行业中性开关」与「估值只罚极端贵」放影子组合观察，"
+        "并把综合分定位为「避开底部 D10」的风控排序，而不是「从最高分里挑 Top」。"
     )
     sum_lines.append("")
     L[_summary_pos:_summary_pos] = sum_lines

@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
 data/raw/
+*.log
+data/*.sqlite
 
 .wrangler/

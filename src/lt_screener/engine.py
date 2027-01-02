@@ -79,11 +79,20 @@ def parse_date(value: Any) -> date | None:
     return None
 
 
-def _industry_exempt(industry: str | None, exempt: Sequence[str] | None) -> bool:
-    """行业名包含任一豁免关键词即视为豁免（如「银行」豁免高负债排雷）。"""
-    if not industry or not exempt:
+def _industry_exempt(
+    industry: str | None,
+    exempt: Sequence[str] | None,
+    prefixes: Sequence[str] | None = None,
+) -> bool:
+    """行业豁免判定：中文名包含任一关键词（如「银行」豁免高负债），或行业代码以任一前缀开头
+    （面板库的行业是 SW 二级码、没有中文名，如 `480*` 银行 / `490*` 非银金融）。"""
+    if not industry:
         return False
-    return any(tok in industry for tok in exempt)
+    if exempt and any(tok in industry for tok in exempt):
+        return True
+    if prefixes and any(str(industry).startswith(str(p)) for p in prefixes):
+        return True
+    return False
 
 
 def _years_between(start: date, end: date) -> float:
@@ -141,7 +150,11 @@ def check_exclusions(
             op = str(rule.get("op"))
             if op not in _OPS:
                 raise RuleError(f"规则 {rid} 使用了未知比较符: {op}")
-            if _industry_exempt(industry, rule.get("exempt_industries")):
+            if _industry_exempt(
+                industry,
+                rule.get("exempt_industries"),
+                rule.get("exempt_industry_prefixes"),
+            ):
                 continue
             v = to_float(metrics.get(field_name))
             if v is None:

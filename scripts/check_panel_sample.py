@@ -24,8 +24,10 @@ for code in ("600519.SH", "000001.SZ", "300750.SZ"):
         print(
             f"{code} {r['name']} ind={r['industry']}: close={m['close']} "
             f"pe_ttm={m['pe_ttm']} pb={m['pb']} roe={m['roe']} "
-            f"gross_margin={m['gross_margin']} revenue_yoy={m['revenue_yoy']} "
-            f"profit_yoy={m['profit_yoy']} "
+            f"gross_margin={m['gross_margin']} net_margin={m.get('net_margin')} "
+            f"ocf_to_netprofit={m.get('ocf_to_netprofit')} debt_ratio={m.get('debt_ratio')} "
+            f"dividend_yield={m.get('dividend_yield')} "
+            f"revenue_yoy={m['revenue_yoy']} profit_yoy={m['profit_yoy']} "
             f"mv={mv and round(mv / 1e8, 1)}亿 ma250={m['close_to_ma250']}"
         )
     else:
@@ -46,7 +48,8 @@ for code in ("600180.SH", "000656.SZ"):
 n = conn.execute(
     "SELECT COUNT(*) c FROM snapshot WHERE snap_date='2025-12-31'"
 ).fetchone()["c"]
-for f in ("pe_ttm", "pb", "roe", "gross_margin", "revenue_yoy", "close_to_ma250", "amount"):
+for f in ("pe_ttm", "pb", "roe", "gross_margin", "net_margin", "revenue_yoy", "profit_yoy",
+          "ocf_to_netprofit", "debt_ratio", "dividend_yield", "close_to_ma250", "amount"):
     q = conn.execute(
         "SELECT SUM(json_extract(metrics,'$." + f + "') IS NOT NULL) c "
         "FROM snapshot WHERE snap_date='2025-12-31'"

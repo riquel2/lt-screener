@@ -1,6 +1,6 @@
 """历史面板（panel.py）测试。
 
-- 纯 stdlib 部分（面板库读写/快照日选择）任何环境都跑；
+- 纯 stdlib 部分（面板库读写/快照日选择/派生指标与股息率纯函数）任何环境都跑；
 - build（读湖）需要 polars：importorskip——CI 主链路无该依赖时跳过，
   本地用 default python + cne-venv 的 site-packages 跑全量：
   `PYTHONPATH="src;../.cne-venv/Lib/site-packages" python -m pytest tests/test_panel.py -q`
@@ -8,7 +8,10 @@
 
 合成湖 schema 对齐 2027-01 实测的 CNEquity 湖：
 - financial_statement_items 为长表（statement_type/item_code/item_value/announce_date/
-  consolidation/vintage_kind），目标指标全在 statement_type='indicator' 下；
+  consolidation/vintage_kind）：indicator 表给 roe/gross_margin/revenue_yoy/net_profit_yoy，
+  income/cashflow/balance 表给 revenue/net_profit/net_cash_operate/total_assets/total_liabilities
+  科目（派生 net_margin/ocf_to_netprofit/debt_ratio）；
+- corporate_actions 给现金分红（action_type='cash_dividend'，cash_dividend 元/股，ex_date）；
 - industry_members 为 as_of_date 月度完整截面（classification_system/l2_code，无 exit 列）。
 """
 
@@ -71,6 +74,82 @@ class TestPanelStdlib(unittest.TestCase):
             bench = panel.load_bench(conn)
             self.assertEqual(bench, [{"date": "2024-01-02", "open": 3000.0, "close": 3010.0}])
             conn.close()
+
+    # ---- 派生财务指标 / 近 12 月股息率：纯函数（无 polars 也能跑） ----
+
+    def test_derive_fin_metrics_basic(self):
+        d = panel.derive_fin_metrics(
+            {
+                "revenue": 1000.0, "net_profit": 120.0, "net_cash_operate": 60.0,
+                "total_assets": 5000.0, "total_liabilities": 2000.0,
+            }
+        )
+        self.assertAlmostEqual(d["net_margin"], 12.0)
+        self.assertAlmostEqual(d["ocf_to_netprofit"], 0.5)
+        self.assertAlmostEqual(d["debt_ratio"], 40.0)
+
+    def test_derive_fin_metrics_guards(self):
+        # 亏损公司 ocf/net_profit 无经济含义 → None；缺科目/零分母 → None；operate_income 兜底
+        d = panel.derive_fin_metrics({"revenue": 500.0, "net_profit": -10.0, "net_cash_operate": 5.0})
+        self.assertAlmostEqual(d["net_margin"], -2.0)
+        self.assertIsNone(d["ocf_to_netprofit"])
+        self.assertIsNone(d["debt_ratio"])
+        d2 = panel.derive_fin_metrics({"operate_income": 400.0, "net_profit": 40.0})
+        self.assertAlmostEqual(d2["net_margin"], 10.0)
+        self.assertIsNone(panel.derive_fin_metrics({})["net_margin"])
+        self.assertIsNone(panel.derive_fin_metrics({"revenue": 0.0, "net_profit": 5.0})["net_margin"])
+        self.assertIsNone(panel.derive_fin_metrics({"total_assets": 0.0, "total_liabilities": 5.0})["debt_ratio"])
+
+    def test_with_derived_metrics_prefers_direct_and_does_not_mutate(self):
+        vals = {"revenue": 1000.0, "net_profit": 100.0, "net_margin": 99.0}
+        out = panel.with_derived_metrics(vals)
+        self.assertEqual(out["net_margin"], 99.0)  # 直给优先，不被派生覆盖
+        self.assertIsNone(out["debt_ratio"])
+        self.assertNotIn("ocf_to_netprofit", vals)  # 浅拷贝语义：派生结果不写回入参
+
+    def test_ttm_dividend_window_and_coverage(self):
+        dates = ["2024-01-05", "2024-06-14", "2024-12-20"]
+        pref = [0.0, 0.3, 0.8, 1.05]
+        cov = "2023-12-15"
+        # 窗口 (2024-01-01, 2024-12-31]（2024 闰年，回溯 365 天 = 2024-01-01）→ 三笔全含
+        self.assertAlmostEqual(panel.ttm_dividend(dates, pref, "2024-12-31", cov_start=cov), 1.05)
+        # 起点恰为分红除权日 → 左开，不含该笔
+        self.assertAlmostEqual(panel.ttm_dividend(dates, pref, "2025-01-05", cov_start=cov), 0.75)
+        # 窗口起点早于覆盖起点 → 不完整 → None（不拿半截窗口充数）
+        self.assertIsNone(panel.ttm_dividend(dates, pref, "2024-11-29", cov_start=cov))
+        self.assertIsNone(panel.ttm_dividend(dates, pref, "2024-12-31", cov_start=None))
+        # 完整窗口内无分红 → 0.0
+        self.assertEqual(panel.ttm_dividend((), (0.0,), "2024-12-31", cov_start=cov), 0.0)
+
+    def test_dividend_yield_for(self):
+        entry = (["2024-06-14", "2024-12-20"], [0.0, 0.5, 0.75])
+        self.assertAlmostEqual(
+            panel.dividend_yield_for(entry, "2024-12-31", 10.0, cov_start="2023-12-15"), 7.5
+        )
+        self.assertEqual(panel.dividend_yield_for(None, "2024-12-31", 10.0, cov_start="2023-12-15"), 0.0)
+        self.assertIsNone(panel.dividend_yield_for(entry, "2024-12-31", None, cov_start="2023-12-15"))
+        self.assertIsNone(panel.dividend_yield_for(entry, "2024-11-29", 10.0, cov_start="2023-12-15"))
+
+    def test_component_gaps_reports_only_missing(self):
+        full = {
+            "roe": "roe", "gross_margin": "gross_margin", "revenue_yoy": "revenue_yoy",
+            "profit_yoy": "net_profit_yoy", "revenue": "revenue", "net_profit": "net_profit",
+            "net_cash_operate": "net_cash_operate", "total_assets": "total_assets",
+            "total_liabilities": "total_liabilities",
+        }
+        self.assertEqual(panel.component_gaps(full), [])
+        g = panel.component_gaps({"roe": "roe", "revenue": "revenue", "net_profit": "net_profit"})
+        self.assertEqual(len(g), 2, g)
+        self.assertTrue(any("net_cash_operate" in x and "ocf_to_netprofit" in x for x in g))
+        self.assertTrue(any("total_assets" in x and "debt_ratio" in x for x in g))
+        # 直给指标存在 → 不再报 net_margin 的缺口
+        self.assertEqual(
+            panel.component_gaps({"net_margin": "net_margin"}),
+            [
+                "financial_statement_items: 缺科目 net_cash_operate(cashflow),net_profit(income) → ocf_to_netprofit 置 None",
+                "financial_statement_items: 缺科目 total_assets(balance),total_liabilities(balance) → debt_ratio 置 None",
+            ],
+        )
 
 
 class _TempRootCase(unittest.TestCase):
@@ -169,22 +248,45 @@ class TestBuildFromSyntheticLake(_TempRootCase):
             ("AAA.SZ", "2023Q4", "indicator", "gross_margin", 30.0, "2024-02-20", None),
             ("AAA.SZ", "2023Q4", "indicator", "revenue_yoy", 5.0, "2024-02-20", None),
             ("AAA.SZ", "2023Q4", "indicator", "profit_yoy", 7.0, "2024-02-20", None),
+            # AAA 2023Q4 报表科目（同公告日）→ 派生 net_margin 10.0 / ocf 0.6 / debt 40.0
+            ("AAA.SZ", "2023Q4", "income", "revenue", 1000.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "income", "net_profit", 100.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "cashflow", "net_cash_operate", 60.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "balance", "total_assets", 5000.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "balance", "total_liabilities", 2000.0, "2024-02-20", None),
             ("AAA.SZ", "2024Q1", "indicator", "roe", 13.0, "2024-03-25", None),
             ("AAA.SZ", "2024Q1", "indicator", "gross_margin", 31.0, "2024-03-25", None),
             ("AAA.SZ", "2024Q1", "indicator", "revenue_yoy", 6.0, "2024-03-25", None),
             ("AAA.SZ", "2024Q1", "indicator", "profit_yoy", 8.0, "2024-03-25", None),
-            # 诱饵 1：非 indicator 表的同名 item（应被 statement_type='indicator' 过滤）
+            # AAA 2024Q1 科目 → net_margin 12.0（132/1100）/ ocf 0.5（66/132）/ debt 40.0（2040/5100）
+            ("AAA.SZ", "2024Q1", "income", "revenue", 1100.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "income", "net_profit", 132.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "cashflow", "net_cash_operate", 66.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "balance", "total_assets", 5100.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "balance", "total_liabilities", 2040.0, "2024-03-25", None),
+            # 诱饵 1：非 indicator 表的同名 item（应被 statement_type 归属过滤——含 roe）
             ("AAA.SZ", "2024Q1", "balance", "roe", 999.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "income", "roe", 777.0, "2024-03-25", None),
             # 诱饵 2：非合并口径（应被 consolidation 过滤并记 gap，不得覆盖 13.0）
             ("AAA.SZ", "2024Q1", "indicator", "roe", 88.0, "2024-03-25", "parent_only"),
             ("BBB.SH", "2023Q4", "indicator", "roe", 9.0, "2024-01-10", None),
             ("BBB.SH", "2023Q4", "indicator", "revenue_yoy", 3.0, "2024-01-10", None),
+            # BBB：跨表公告日错开——indicator 2024-01-10 先出、income 2024-02-15 后出。
+            # 2024-01 快照只能看到 roe（net_margin 尚不可得）；2024-02 起合并（roe 不丢 + net_margin 10.0）
+            ("BBB.SH", "2023Q4", "income", "revenue", 500.0, "2024-02-15", None),
+            ("BBB.SH", "2023Q4", "income", "net_profit", 50.0, "2024-02-15", None),
             # PIT.SZ：公告日与报告期非单调 —— 2024Q3 在 2024-10-30 已公告，
             # 更旧的 2024Q1 却晚到 2024-12-20 才公告（湖实测 5,576/5,603 只股票非单调）
             ("PIT.SZ", "2023Q4", "indicator", "roe", 44.0, "2024-04-25", None),
             ("PIT.SZ", "2023Q4", "indicator", "revenue_yoy", 1.0, "2024-04-25", None),
+            # PIT.SZ 2024Q3：只有 operate_income 没有 revenue → net_margin 走 operate_income 兜底 = 40/400
             ("PIT.SZ", "2024Q3", "indicator", "roe", 33.0, "2024-10-30", None),
             ("PIT.SZ", "2024Q3", "indicator", "revenue_yoy", 3.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q3", "income", "operate_income", 400.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q3", "income", "net_profit", 40.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q3", "cashflow", "net_cash_operate", 20.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q3", "balance", "total_assets", 800.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q3", "balance", "total_liabilities", 320.0, "2024-10-30", None),
             ("PIT.SZ", "2024Q1", "indicator", "roe", 11.0, "2024-12-20", None),
             ("PIT.SZ", "2024Q1", "indicator", "revenue_yoy", 2.0, "2024-12-20", None),
         ]
@@ -239,6 +341,19 @@ class TestBuildFromSyntheticLake(_TempRootCase):
             ],
             schema_overrides={"l1_name": pl.Utf8, "l2_name": pl.Utf8},
         ).with_columns(pl.col("as_of_date").str.to_date())
+        # corporate_actions：现金分红（cash_dividend 元/股，ex_date 除权日）+ 送转诱饵行
+        ca = pl.DataFrame(
+            [
+                {"symbol": s, "ex_date": d, "action_type": at, "cash_dividend": v}
+                for s, d, at, v in [
+                    ("AAA.SZ", "2023-12-15", "cash_dividend", 0.2),   # 覆盖起点（窗口完整起点由此定）
+                    ("AAA.SZ", "2024-06-14", "cash_dividend", 0.5),
+                    ("AAA.SZ", "2024-06-14", "bonus", 0.0),           # 送转行：不计入股息
+                    ("AAA.SZ", "2024-12-20", "cash_dividend", 0.25),
+                    ("BBB.SH", "2024-01-05", "cash_dividend", 0.3),
+                ]
+            ]
+        ).with_columns(pl.col("ex_date").str.to_date())
         # index_bars：基准（同交易日）
         bench = pl.DataFrame(
             {
@@ -255,6 +370,7 @@ class TestBuildFromSyntheticLake(_TempRootCase):
             ("adj_factors", adj),
             ("valuation_metrics", val),
             ("financial_statement_items", fin),
+            ("corporate_actions", ca),
             ("industry_members", ind),
             ("index_bars", bench),
         ):
@@ -278,13 +394,15 @@ class TestBuildFromSyntheticLake(_TempRootCase):
         out_db, summary, days = self._build()
         self.assertEqual(summary["snapshots"], 16)  # 2023-10 起 330 个工作日 ≈ 16 个完整月
         self.assertEqual(summary["coverage"][0], days[0])
-        # gap 显式记录湖固有限制：turnover_rate 缺列 / 缺 3 个指标 / 剔除 1 条非合并口径 / 行业无中文名
+        # gap 显式记录湖固有限制：turnover_rate 缺列 / 剔除 1 条非合并口径 / 行业无中文名 /
+        # 分红只覆盖合成数据 2023-12-15 起（12 个月窗口完整性约束）；四个财务指标已接上 → 不再报缺指标
         gaps = summary["gaps"]
         self.assertEqual(len(gaps), 4, gaps)
         self.assertTrue(any("turnover_rate" in g for g in gaps))
-        self.assertTrue(any("net_margin,ocf_to_netprofit,debt_ratio" in g for g in gaps))
+        self.assertTrue(any("dividend_yield" in g and "corporate_actions" in g for g in gaps))
         self.assertTrue(any("consolidated" in g for g in gaps))
         self.assertTrue(any("industry" in g and "l2_code" in g for g in gaps))
+        self.assertFalse(any("置 None" in g and "net_margin" in g for g in gaps))
 
         # 快照行：与 store.load_snapshot 同构读回
         conn = store.connect(out_db)
@@ -305,6 +423,8 @@ class TestBuildFromSyntheticLake(_TempRootCase):
         self.assertEqual(aaa["metrics"]["data_source"], "cnequity_panel")
         self.assertIsNone(aaa["metrics"]["pe_ttm"])
         self.assertIsNone(aaa["metrics"]["roe"])  # 首期尚未披露 / 更早报告期未构造
+        self.assertIsNone(aaa["metrics"]["net_margin"])  # 派生指标同样 PIT：未公告 → None
+        self.assertIsNone(aaa["metrics"]["dividend_yield"])  # 12 个月窗口早于分红覆盖起点 → None
         self.assertIsNone(aaa["metrics"]["close_to_ma250"])  # 首期 ~22 日 < 250 → 次新走 trend 缺失分支
         self.assertEqual(aaa["industry"], "801080")  # 2023-12-31 截面（电子）
         self.assertEqual(aaa["metrics"]["market_cap"], 5_000_000_000.0)
@@ -317,14 +437,28 @@ class TestBuildFromSyntheticLake(_TempRootCase):
         self.assertEqual(m_feb["gross_margin"], 30.0)
         self.assertEqual(m_feb["revenue_yoy"], 5.0)
         self.assertEqual(m_feb["profit_yoy"], 7.0)
+        # 同日公告的 income/cashflow/balance 科目 → 派生三指标
+        self.assertAlmostEqual(m_feb["net_margin"], 10.0)          # 100 / 1000 × 100
+        self.assertAlmostEqual(m_feb["ocf_to_netprofit"], 0.6)     # 60 / 100
+        self.assertAlmostEqual(m_feb["debt_ratio"], 40.0)          # 2000 / 5000 × 100
+        self.assertIsNone(m_feb["dividend_yield"])                 # 窗口不完整
         self.assertEqual(feb["AAA.SZ"]["industry"], "801150")
         # 2024Q1 尚未公告（2024-03-25）→ 不得到 13.0
         self.assertEqual(feb["AAA.SZ"]["metrics"]["roe"], 12.0)
+        # BBB：indicator 2024-01-10 先出、income 2024-02-15 后出 → 1 月只有 roe，2 月合并（roe 不丢 + net_margin）
+        self.assertEqual(jan["BBB.SH"]["metrics"]["roe"], 9.0)
+        self.assertIsNone(jan["BBB.SH"]["metrics"]["net_margin"])
+        self.assertEqual(feb["BBB.SH"]["metrics"]["roe"], 9.0)
+        self.assertAlmostEqual(feb["BBB.SH"]["metrics"]["net_margin"], 10.0)  # 50 / 500 × 100
+        self.assertIsNone(feb["BBB.SH"]["metrics"]["ocf_to_netprofit"])       # 无 cashflow 科目
 
-        # 2024-03-29：AAA 取 2024Q1 roe 13.0 —— 不是 balance 诱饵 999、也不是 parent_only 88
+        # 2024-03-29：AAA 取 2024Q1 roe 13.0 —— 不是 balance/income 的 roe 诱饵 999/777、也不是 parent_only 88
         mar = rows_at(next(d for d in all_dates if d.startswith("2024-03")))
         self.assertEqual(mar["AAA.SZ"]["metrics"]["roe"], 13.0)
         self.assertEqual(mar["AAA.SZ"]["metrics"]["gross_margin"], 31.0)
+        self.assertAlmostEqual(mar["AAA.SZ"]["metrics"]["net_margin"], 12.0)      # 132 / 1100 × 100
+        self.assertAlmostEqual(mar["AAA.SZ"]["metrics"]["ocf_to_netprofit"], 0.5)  # 66 / 132
+        self.assertAlmostEqual(mar["AAA.SZ"]["metrics"]["debt_ratio"], 40.0)      # 2040 / 5100 × 100
         self.assertEqual(mar["AAA.SZ"]["industry"], "801150")
 
         # 2024-07-31：AAA 行业切回 2024-06-30 截面的电子（验证多期截面对齐）
@@ -345,10 +479,35 @@ class TestBuildFromSyntheticLake(_TempRootCase):
         sep = rows_at(next(d for d in all_dates if d.startswith("2024-09")))
         oct_ = rows_at(next(d for d in all_dates if d.startswith("2024-10")))
         dec = rows_at(next(d for d in all_dates if d.startswith("2024-12")))
+        nov = rows_at(next(d for d in all_dates if d.startswith("2024-11")))
         self.assertEqual(sep["PIT.SZ"]["metrics"]["roe"], 44.0)   # 2024Q3 公告前 → 2023Q4
         self.assertEqual(oct_["PIT.SZ"]["metrics"]["roe"], 33.0)   # 已公告的 2024Q3 必须取到
         self.assertEqual(oct_["PIT.SZ"]["metrics"]["revenue_yoy"], 3.0)
         self.assertEqual(dec["PIT.SZ"]["metrics"]["roe"], 33.0)    # 晚公告旧报告期不覆盖更新报告期
+        # PIT.SZ 2024Q3 只有 operate_income：net_margin 走 operate_income 兜底（40/400），ocf 0.5，debt 40
+        self.assertAlmostEqual(oct_["PIT.SZ"]["metrics"]["net_margin"], 10.0)
+        self.assertAlmostEqual(oct_["PIT.SZ"]["metrics"]["ocf_to_netprofit"], 0.5)
+        self.assertAlmostEqual(oct_["PIT.SZ"]["metrics"]["debt_ratio"], 40.0)
+
+        # ---- 股息率：窗口完整性 + TTM 口径 ----
+        # corporate_actions 覆盖起点 2023-12-15；快照 d 的窗口起点 d-365 必须 ≥ 覆盖起点
+        self.assertIsNone(nov["AAA.SZ"]["metrics"]["dividend_yield"])   # 2024-11-29 窗口起点 2023-11-30 → 不完整
+        self.assertIsNone(oct_["AAA.SZ"]["metrics"]["dividend_yield"])
+        # 2024-12-31：窗口 (2024-01-01, 2024-12-31]
+        c_aaa = dec["AAA.SZ"]["metrics"]["close"]
+        self.assertAlmostEqual(
+            dec["AAA.SZ"]["metrics"]["dividend_yield"], round((0.5 + 0.25) / c_aaa * 100, 3)
+        )  # 2023-12-15 的 0.2 在窗口外；bonus 行不计
+        c_bbb = dec["BBB.SH"]["metrics"]["close"]
+        self.assertAlmostEqual(
+            dec["BBB.SH"]["metrics"]["dividend_yield"], round(0.3 / c_bbb * 100, 3)
+        )
+        self.assertEqual(dec["PIT.SZ"]["metrics"]["dividend_yield"], 0.0)  # 窗口完整、无分红 → 0.0
+        # 末尾快照 2025-01-03：窗口 (2024-01-03, 2025-01-03] → AAA 仍是 0.75
+        c_last = last["AAA.SZ"]["metrics"]["close"]
+        self.assertAlmostEqual(
+            last["AAA.SZ"]["metrics"]["dividend_yield"], round(0.75 / c_last * 100, 3)
+        )
         # 面板 48 快照下该函数的全局一致性另由真实湖复核脚本核对（见 BACKLOG）
         conn.close()
 

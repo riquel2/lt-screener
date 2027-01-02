@@ -14,15 +14,28 @@
 - amount / market_cap 单位为**元**（湖 valuation_metrics 的 total_mv 本身是 CNY）；
 - pe_ttm / pb / total_mv 用 valuation_metrics（逐日 PIT），亏损公司 0 值按缺失
   处理（湖的 value_rules 把 0 当占位）；
+- roe / gross_margin / revenue_yoy / profit_yoy 取 financial_statement_items 的
+  indicator 表；net_margin / ocf_to_netprofit / debt_ratio 由同一报告期的
+  income / cashflow / balance 科目派生（公式与每日主链路 fundamentals.py 一致）：
+    net_margin        = net_profit / revenue × 100（无 revenue 时退回 operate_income）
+    ocf_to_netprofit  = net_cash_operate / net_profit（仅 net_profit > 0 给值）
+    debt_ratio        = total_liabilities / total_assets × 100
+  湖 2027-01 实测 income/balance/cashflow 的科目齐全（2021+ 每年 ~5,600 只）。
 - 财务指标按 financial_statement_items 的 **announce_date（首次披露日）** PIT 对齐：
   快照日 d 只能看到 announce_date ≤ d 的最新报告期；财务事件按 announce 升序扫描
-  （公告日与报告期不单调时不得提前截断，见 _preload_financials）；
+  （公告日与报告期不单调时不得提前截断，见 _preload_financials）。同一
+  (symbol, report_period) 的跨表公告日一致时合并为一个事件；若错开（某张表更晚
+  公告）则按公告日累积合并——后公告的科目并入先前已公告的科目，不丢、不提前；
 - 行业按 industry_members 的 **as_of_date 截面快照** PIT 对齐：每个 as_of 是一期完整
   成分截面，快照日 d 取 as_of_date ≤ d 的最近一期（不依赖 parquet 行序、不留退群股）；
 - close_to_ma250 = 当日价格 / 其 250 日均线（含当日；分子分母同一复权口径序列，
   比值与复权方向无关）；不足 250 个交易日（次新）→ None，走 trend 缺失分支；
-- dividend_yield：湖无逐日 dps → 置 None；engine 的因子数据质量守卫（B2）会
-  显式丢弃该因子并记录，不静默。
+- dividend_yield = 过去 365 天内（按 ex_date ≤ 快照日，窗口 (d-365, d]）每股现金分红
+  合计 / 快照日收盘价 × 100，取自 corporate_actions 的 cash_dividend（元/股，实测
+  2024-01-02..2026-12-31、无重复 (symbol, ex_date)）。PIT 边界：湖的 corporate_actions
+  从 2024-01-02 才开始 → 仅当窗口起点 d-365 ≥ 覆盖起点才给值（即 d ≥ 2025-01-01），
+  更早的快照置 None（窗口不完整不造数）；窗口完整且无现金分红记 0.0（与每日主链路
+  「无分红方案记 0」一致）。送转不复权到分红口径（A 股送转对每股分红的影响未调整，记 gap）。
 
 已知边界（写进 panel_meta 的 gaps，不静默）：
 - ST 历史状态需要湖的 trading_status 回填（init 不含）；面板用当前名，
@@ -35,6 +48,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -92,9 +106,40 @@ LAKE_FINANCIAL_COLS = (
     "symbol", "report_period", "statement_type", "item_code", "item_value",
     "announce_date", "consolidation", "vintage_kind",
 )
+LAKE_CORP_ACTION_COLS = ("symbol", "ex_date", "action_type", "cash_dividend")
 
-# 财务四维指标 → 湖 item 命名的候选映射（真实列名落盘后以 DESCRIBE 为准）。
+# 财务四维指标 → 湖 item 命名（真实列名落盘后以 DESCRIBE 为准）。
 FIN_METRICS = ("roe", "gross_margin", "net_margin", "revenue_yoy", "profit_yoy", "ocf_to_netprofit", "debt_ratio")
+# indicator 表直接给出的指标（湖 2027-01 实测只有这四个）→ item_code 别名
+FIN_INDICATOR_ALIASES: dict[str, tuple[str, ...]] = {
+    "roe": ("roe", "weighted_roe", "avg_roe"),
+    "gross_margin": ("gross_margin", "gross_profit_margin", "xsmll"),
+    "revenue_yoy": ("revenue_yoy", "total_revenue_yoy", "yyzsrGDHBZC", "totalrevenue_yoy"),
+    "profit_yoy": ("profit_yoy", "net_profit_yoy", "gsjlrGDHBZC", "parent_netprofit_yoy"),
+    # 湖若未来在 indicator 里直接给这三个指标，优先用直给值（缺失才派生）
+    "net_margin": ("net_margin", "net_profit_margin", "xsjll"),
+    "ocf_to_netprofit": ("ocf_to_netprofit", "ocf_to_np", "经营活动产生的现金流量净额/净利润"),
+    "debt_ratio": ("debt_ratio", "debt_asset_ratio", "zcfzl"),
+}
+# 派生指标所需的报表科目：(内部键, statement_type, item_code 候选)
+# 湖 2027-01 实测：income 有 revenue（2021+ 每年 ~5,600 只）与 net_profit；2026 起部分
+# 公司（银行等）改用 operate_income（与 revenue 同值，作为 revenue 缺失时的后备）；
+# cashflow 有 net_cash_operate；balance 有 total_assets / total_liabilities。
+FIN_COMPONENT_KEYS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("revenue", "income", ("revenue",)),
+    ("operate_income", "income", ("operate_income",)),
+    ("net_profit", "income", ("net_profit",)),
+    ("net_cash_operate", "cashflow", ("net_cash_operate",)),
+    ("total_assets", "balance", ("total_assets",)),
+    ("total_liabilities", "balance", ("total_liabilities",)),
+)
+# 派生产物 → 依赖的科目（缺任一 → 该指标置 None 并记 gap）
+FIN_DERIVED_DEPS: dict[str, tuple[str, ...]] = {
+    "net_margin": ("net_profit", "revenue"),        # revenue 可由 operate_income 顶替
+    "ocf_to_netprofit": ("net_cash_operate", "net_profit"),
+    "debt_ratio": ("total_assets", "total_liabilities"),
+}
+DIVIDEND_WINDOW_DAYS = 365
 
 
 class PanelError(Exception):
@@ -261,10 +306,11 @@ def build(
     if not snaps:
         raise PanelError("panel: 湖里没有可用交易日")
 
-    # 4. 估值/财务/行业一次性预加载（表缺失或列形不符 → 记 gap、置 None）
+    # 4. 估值/财务/行业/分红一次性预加载（表缺失或列形不符 → 记 gap、置 None）
     val_idx = _preload_valuation(lake_root, gaps)
     fin_idx = _preload_financials(lake_root, snaps, gaps)
     ind_idx = _preload_industry(lake_root, gaps)
+    div_idx, div_cov_start, div_cov_end = _preload_dividends(lake_root, gaps)
 
     conn = connect_panel(out_db)
     try:
@@ -274,6 +320,16 @@ def build(
         set_meta(conn, "coverage_start", trade_days[0])
         set_meta(conn, "coverage_end", trade_days[-1])
         set_meta(conn, "built_at", updated_at)
+        set_meta(
+            conn,
+            "fin_derived",
+            "net_margin=net_profit/revenue*100(缺 revenue 用 operate_income); "
+            "ocf_to_netprofit=net_cash_operate/net_profit(net_profit>0); "
+            "debt_ratio=total_liabilities/total_assets*100",
+        )
+        if div_cov_start is not None:
+            set_meta(conn, "dividend_coverage", f"{div_cov_start}..{div_cov_end}")
+            set_meta(conn, "dividend_window_days", str(DIVIDEND_WINDOW_DAYS))
         for i, g in enumerate(gaps):
             set_meta(conn, f"gap_{i}", g)
 
@@ -282,7 +338,7 @@ def build(
         for si, d in enumerate(snaps, 1):
             rows = _assemble_day(
                 d, codes_info, daily_by_code, adj_by_code, adj_col,
-                trade_days, val_idx, fin_idx, ind_idx,
+                trade_days, val_idx, fin_idx, ind_idx, div_idx, div_cov_start,
             )
             payload = [
                 (
@@ -369,6 +425,126 @@ def _zero_to_none(v: Any) -> float | None:
 
 
 # ---------------------------------------------------------------------------
+# 纯计算：派生财务指标 / 近 12 个月股息率（不依赖 polars，便于单测）
+# ---------------------------------------------------------------------------
+
+def derive_fin_metrics(vals: Mapping[str, float | None]) -> dict[str, float | None]:
+    """报表科目 → net_margin / ocf_to_netprofit / debt_ratio（与 fundamentals.py 同公式）。
+
+    - net_margin = net_profit / revenue × 100；revenue 缺失时退回 operate_income（同值口径）；
+    - ocf_to_netprofit = net_cash_operate / net_profit，仅 net_profit > 0 给值
+      （亏损公司该比值无经济含义，与每日主链路 `net_profit > 0` 的条件一致）；
+    - debt_ratio = total_liabilities / total_assets × 100。
+    任一依赖缺失或分母为 0/负 → 对应项 None（不造数）。
+    """
+    rev = vals.get("revenue")
+    if rev is None:
+        rev = vals.get("operate_income")
+    np_ = vals.get("net_profit")
+    ocf = vals.get("net_cash_operate")
+    ta = vals.get("total_assets")
+    tl = vals.get("total_liabilities")
+    return {
+        "net_margin": (np_ / rev * 100.0) if (np_ is not None and rev) else None,
+        "ocf_to_netprofit": (ocf / np_) if (ocf is not None and np_ is not None and np_ > 0) else None,
+        "debt_ratio": (tl / ta * 100.0) if (tl is not None and ta) else None,
+    }
+
+
+def with_derived_metrics(vals: Mapping[str, float | None]) -> dict[str, float | None]:
+    """拷贝一份并在缺失时补上派生指标（indicator 直给的值优先，不被派生覆盖）。"""
+    out = dict(vals)
+    for k, v in derive_fin_metrics(vals).items():
+        if out.get(k) is None:
+            out[k] = v
+    return out
+
+
+def ttm_dividend(
+    dates: Sequence[str],
+    prefix: Sequence[float],
+    d: str,
+    *,
+    cov_start: str | None,
+    window_days: int = DIVIDEND_WINDOW_DAYS,
+) -> float | None:
+    """快照日 d 的过去 12 个月（窗口 (d-window_days, d]）每股现金分红合计。
+
+    Args:
+        dates: 该股现金分红除权日（升序 'YYYY-MM-DD'）。
+        prefix: 前缀和，prefix[0]=0、prefix[i]=sum(dps[:i])，长度 len(dates)+1。
+        d: 快照日。
+        cov_start: 湖 corporate_actions 的最早 ex_date（覆盖起点）；窗口起点
+            d − window_days 早于它 → 窗口不完整 → None（不拿半截窗口充数）。
+    Returns:
+        合计（元/股）；窗口不完整 → None；完整窗口内无分红 → 0.0。
+    """
+    cutoff = (date.fromisoformat(d) - timedelta(days=window_days)).isoformat()
+    if cov_start is None or cutoff < cov_start:
+        return None
+    # 线性下标：单只票一年内的分红记录只有 1~3 条，不必二分（也避免与 engine 的评分工具混用）
+    hi = 0
+    while hi < len(dates) and dates[hi] <= d:
+        hi += 1
+    lo = 0
+    while lo < len(dates) and dates[lo] <= cutoff:
+        lo += 1
+    return prefix[hi] - prefix[lo]
+
+
+def dividend_yield_for(
+    entry: tuple[Sequence[str], Sequence[float]] | None,
+    d: str,
+    close: float | None,
+    *,
+    cov_start: str | None,
+    window_days: int = DIVIDEND_WINDOW_DAYS,
+) -> float | None:
+    """股息率 % = 近 12 个月每股现金分红合计 / 收盘价 × 100（窗口不完整或价格缺失 → None）。"""
+    if close is None or close <= 0:
+        return None
+    dates, prefix = entry if entry is not None else ((), (0.0,))
+    ttm = ttm_dividend(dates, prefix, d, cov_start=cov_start, window_days=window_days)
+    if ttm is None:
+        return None
+    return round(ttm / close * 100.0, 3)
+
+
+def component_gaps(mapper: Mapping[str, Any]) -> list[str]:
+    """派生指标依赖的科目缺失 → 逐指标给出 gap 文案（不静默丢指标）。
+
+    mapper 已有该指标（湖直接给了或宽格式列存在）→ 不报；否则缺哪个科目列哪个。
+    """
+    has = set(mapper)
+    out: list[str] = []
+    if "net_margin" not in has:
+        miss = []
+        if "revenue" not in has and "operate_income" not in has:
+            miss.append("revenue(income)")
+        if "net_profit" not in has:
+            miss.append("net_profit(income)")
+        if miss:
+            out.append("financial_statement_items: 缺科目 " + ",".join(miss) + " → net_margin 置 None")
+    if "ocf_to_netprofit" not in has:
+        miss = []
+        if "net_cash_operate" not in has:
+            miss.append("net_cash_operate(cashflow)")
+        if "net_profit" not in has:
+            miss.append("net_profit(income)")
+        if miss:
+            out.append("financial_statement_items: 缺科目 " + ",".join(miss) + " → ocf_to_netprofit 置 None")
+    if "debt_ratio" not in has:
+        miss = []
+        if "total_assets" not in has:
+            miss.append("total_assets(balance)")
+        if "total_liabilities" not in has:
+            miss.append("total_liabilities(balance)")
+        if miss:
+            out.append("financial_statement_items: 缺科目 " + ",".join(miss) + " → debt_ratio 置 None")
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 估值/财务/行业预加载（PIT 内存索引）
 # ---------------------------------------------------------------------------
 
@@ -404,9 +580,14 @@ def _preload_financials(
 ) -> dict[str, dict[str, dict[str, float | None]]]:
     """financial_statement_items → {快照日: {symbol: {指标: 值}}}（announce_date PIT）。
 
-    对齐规则：快照日 d 取该股 announce_date ≤ d 中 report_period 最新的一条
-    报告期（同报告期多版本时取 announce_date 最新——重述以最新口径为准）。
-    只对快照日求值（面板索引不需要逐日）。
+    - 直接指标取 indicator 表（roe / gross_margin / revenue_yoy / profit_yoy）；
+    - net_margin / ocf_to_netprofit / debt_ratio 由 income / cashflow / balance 的
+      同一报告期科目派生（`derive_fin_metrics`）；四张表的行先按
+      (statement_type, item_code) 归属过滤，再按 (symbol, announce, report) 归一，
+      同一 (symbol, report) 的多次公告按公告日累积合并（`_merge_statement_events`）；
+    - 对齐规则：快照日 d 取该股 announce_date ≤ d 中 report_period 最新的一条
+      报告期（同报告期多版本时取 announce_date 最新——重述以最新口径为准）。
+      只对快照日求值（面板索引不需要逐日）。
 
     扫描顺序：facts 必须按 (symbol, announce_date, report_period) 升序——
     循环里的 `break` 只在 announce 升序时成立。湖的真实数据里 announce 与
@@ -423,14 +604,6 @@ def _preload_financials(
     if "announce_date" not in df.columns:
         gaps.append(f"financial_statement_items: 无 announce_date 列（实际 {list(df.columns)}），财务因子置 None")
         return {}
-    # 只取 indicator 表：湖 2027-01 实测 4 个目标指标全部来自 statement_type='indicator'；
-    # 限定它防止未来 balance/income 出现同名 item（如 gross_margin）串入。
-    if "statement_type" in df.columns:
-        n_before = df.height
-        df = df.filter(pl.col("statement_type") == "indicator")
-        if df.height == 0 and n_before > 0:
-            gaps.append("financial_statement_items: statement_type 无 'indicator' 行 → 财务因子置 None")
-            return {}
     # 合并报表口径：湖 2027-01 实测 consolidation 全 null（该过滤曾经是 no-op 且注释与实测
     # 不符）。只有当湖确实出现非合并口径值时才过滤，并把剔除条数记 gap（不静默丢行）。
     if "consolidation" in df.columns and df["consolidation"].drop_nulls().len() > 0:
@@ -441,20 +614,30 @@ def _preload_financials(
                 f"financial_statement_items: 剔除非 consolidated 口径 {n_drop} 行（只保留合并报表/未标注）"
             )
             df = df.filter(~non_cons)
-    mapper, item_col, value_col = _fin_item_mapper(df)
+    # 只认归属正确的 (statement_type, item_code)：indicator 表给直接指标，income /
+    # cashflow / balance 给派生科目。不同表出现同名 item（如合成数据里的 balance.roe
+    # 诱饵）不会被串入。
+    mapper, item_col, value_col, pairs = _fin_item_mapper(df)
     if not mapper:
         gaps.append(f"financial_statement_items: 未识别到 {FIN_METRICS} 对应的 item，财务因子置 None")
         return {}
-    missing_items = [m for m in FIN_METRICS if m not in mapper]
-    if missing_items:
+    if pairs:
+        cond = None
+        for st, code in sorted(set(pairs)):
+            c = (pl.col("statement_type") == st) & (pl.col(item_col) == code)
+            cond = c if cond is None else (cond | c)
+        df = df.filter(cond)
+        if df.height == 0:
+            gaps.append("financial_statement_items: 按 statement_type/item_code 过滤后无行 → 财务因子置 None")
+            return {}
+    miss_direct = [m for m in ("roe", "gross_margin", "revenue_yoy", "profit_yoy") if m not in mapper]
+    if miss_direct:
         gaps.append(
-            "financial_statement_items: 湖缺指标 "
-            + ",".join(missing_items)
-            + " → 置 None（2027-01 实测 indicator 只有 roe/gross_margin/revenue_yoy/net_profit_yoy）"
+            "financial_statement_items: indicator 表缺指标 " + ",".join(miss_direct) + " → 置 None"
         )
-    if item_col:
-        df = df.filter(pl.col(item_col).is_in(list(mapper.values())))
+    gaps.extend(component_gaps(mapper))
     facts = _normalize_financials(df, mapper, item_col, value_col, gaps)
+    facts = _merge_statement_events(facts)
     # symbol → announce_date → report_period：break 依赖 announce 升序（见 docstring）
     facts.sort(key=lambda t: (t[0], t[1], t[2]))
     per_symbol: dict[str, list[tuple[str, str, dict[str, float | None]]]] = {}
@@ -478,35 +661,79 @@ def _preload_financials(
     return idx
 
 
-def _fin_item_mapper(df: Any) -> tuple[dict[str, str], str, str]:
-    """探测财务 item 的命名形态 → ({面板指标名: item 码}, item 列名, value 列名)。
+def _fin_item_mapper(df: Any) -> tuple[dict[str, str], str, str, list[tuple[str, str]]]:
+    """探测财务 item 的命名形态 → (键→item 码, item 列名, value 列名, 允许的 (表, item) 对)。
 
-    宽格式（每指标一列）优先；长格式（item/value 行）次之。湖 2027-01 实测为
-    长格式：statement_type='indicator' 的 item_code 有
-    roe / gross_margin / revenue_yoy / net_profit_yoy（net_margin、
-    ocf_to_netprofit、debt_ratio 湖里没有 → 对应面板指标置 None）。
+    宽格式（每指标一列）优先；长格式（item/value 行）次之。湖 2027-01 实测为长格式：
+    - statement_type='indicator'：roe / gross_margin / revenue_yoy / net_profit_yoy；
+    - statement_type='income'：revenue（2026 起部分公司为 operate_income）、net_profit；
+    - statement_type='cashflow'：net_cash_operate；
+    - statement_type='balance'：total_assets、total_liabilities。
+    长格式下「键 → item 码」按 (表, item) 实测存在性决定（不写死版本），并返回允许的
+    (表, item) 对供过滤——别的表里的同名 item（合成数据里的 balance.roe 诱饵）不会串入。
     """
     cols = set(df.columns)
     wide = {m: m for m in FIN_METRICS if m in cols}
     if wide:
-        return wide, "", ""
+        return wide, "", "", []
     item_col = next((c for c in ("item", "item_code") if c in cols), None)
     value_col = next((c for c in ("value", "item_value") if c in cols), None)
-    if item_col and value_col:
-        # 长格式：item 值里找指标名（含常见别名）
-        aliases = {
-            "roe": ("roe", "weighted_roe", "avg_roe"),
-            "gross_margin": ("gross_margin", "gross_profit_margin", "xsmll"),
-            "net_margin": ("net_margin", "net_profit_margin", "xsjll"),
-            "revenue_yoy": ("revenue_yoy", "total_revenue_yoy", "yyzsrGDHBZC", "totalrevenue_yoy"),
-            "profit_yoy": ("profit_yoy", "net_profit_yoy", "gsjlrGDHBZC", "parent_netprofit_yoy"),
-            "ocf_to_netprofit": ("ocf_to_netprofit", "ocf_to_np", "经营活动产生的现金流量净额/净利润"),
-            "debt_ratio": ("debt_ratio", "debt_asset_ratio", "zcfzl"),
+    if not (item_col and value_col):
+        return {}, "", "", []
+    has_st = "statement_type" in cols
+    if has_st:
+        present = {
+            (str(st), str(it))
+            for st, it in df.select(["statement_type", item_col]).unique().rows()
         }
-        items = set(str(x) for x in df[item_col].unique().to_list())
-        mapper = {m: next((a for a in cands if a in items), None) for m, cands in aliases.items()}
-        return {m: v for m, v in mapper.items() if v}, item_col, value_col
-    return {}, "", ""
+    else:  # 无表类型列的旧格式：只能在全部 item 里找（与旧行为一致）
+        present = {("", str(it)) for it in df[item_col].unique().to_list()}
+
+    def _pick(cands: Sequence[str], stmt: str | None) -> tuple[str, str] | None:
+        for a in cands:
+            if stmt is None:
+                hit = next((p for p in present if p[1] == a), None)
+                if hit is not None:
+                    return hit
+            elif (stmt, a) in present:
+                return stmt, a
+        return None
+
+    mapper: dict[str, str] = {}
+    pairs: list[tuple[str, str]] = []
+    for key, cands in FIN_INDICATOR_ALIASES.items():
+        hit = _pick(cands, "indicator" if has_st else None)
+        if hit is not None:
+            mapper[key] = hit[1]
+            pairs.append(hit)
+    for key, stmt, cands in FIN_COMPONENT_KEYS:
+        hit = _pick(cands, stmt if has_st else None)
+        if hit is not None:
+            mapper[key] = hit[1]
+            pairs.append(hit)
+    return mapper, item_col, value_col, pairs
+
+
+def _merge_statement_events(
+    facts: Sequence[tuple[str, str, str, dict[str, float | None]]],
+) -> list[tuple[str, str, str, dict[str, float | None]]]:
+    """同 (symbol, report_period) 的跨表公告 → 按公告日累积合并的事件，并补派生指标。
+
+    - 各表同日公告（2027-01 实测常态）→ 一次事件即含全部科目；
+    - 公告日错开（如 indicator 先出、income 后出）→ 按公告日累积：后公告的同名键
+      覆盖先前值，未重提的键沿用先前已公告值——不丢已公告指标，也不提前看到后公告科目；
+    - 每个事件的值补上 net_margin / ocf_to_netprofit / debt_ratio（直接给的优先）。
+    """
+    by_sym_report: dict[tuple[str, str], dict[str, dict[str, float | None]]] = {}
+    for sym, announce, report, vals in facts:
+        by_sym_report.setdefault((sym, report), {})[announce] = vals
+    out: list[tuple[str, str, str, dict[str, float | None]]] = []
+    for (sym, report), by_announce in by_sym_report.items():
+        acc: dict[str, float | None] = {}
+        for announce in sorted(by_announce):
+            acc.update(by_announce[announce])
+            out.append((sym, announce, report, with_derived_metrics(acc)))
+    return out
 
 
 def _normalize_financials(
@@ -626,6 +853,54 @@ def _preload_industry(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[
     return idx
 
 
+def _preload_dividends(
+    lake_root: str | Path, gaps: list[str]
+) -> tuple[dict[str, tuple[list[str], list[float]]], str | None, str | None]:
+    """corporate_actions 现金分红 → ({symbol: (ex_date 升序, 每股分红前缀和)}, 覆盖起, 覆盖止)。
+
+    口径：action_type='cash_dividend' 的 cash_dividend 是**每股**现金分红（元/股，税前；
+    2027-01 实测 15,793 行、无重复 (symbol, ex_date)、2024-01-02..2026-12-31）。
+    同 (symbol, ex_date) 若出现多行则相加（不同方案同日除权）。
+    覆盖起 = 全部公司行动行的最早 ex_date（不论类型）——早于它的窗口视为不完整。
+
+    数据集缺失 → ({}, None, None) 并记 gap（dividend_yield 置 None）。
+    """
+    pl = _require_polars()
+    try:
+        df = _read_lake(lake_root, "corporate_actions", LAKE_CORP_ACTION_COLS)
+    except PanelError as exc:
+        gaps.append(f"corporate_actions: {exc} → dividend_yield 置 None")
+        return {}, None, None
+    all_dates = [str(x) for x in df["ex_date"].drop_nulls().to_list()]
+    cov_start = min(all_dates) if all_dates else None
+    cov_end = max(all_dates) if all_dates else None
+    cash = df.filter(pl.col("action_type") == "cash_dividend")
+    by_sym: dict[str, dict[str, float]] = {}
+    for r in cash.iter_rows(named=True):
+        d = r.get("ex_date")
+        v = _f(r.get("cash_dividend"))
+        if d is None or v is None or v <= 0:
+            continue
+        m = by_sym.setdefault(str(r["symbol"]), {})
+        k = str(d)
+        m[k] = m.get(k, 0.0) + v
+    idx: dict[str, tuple[list[str], list[float]]] = {}
+    for sym, m in by_sym.items():
+        ds = sorted(m)
+        pref = [0.0]
+        for x in ds:
+            pref.append(pref[-1] + m[x])
+        idx[sym] = (ds, pref)
+    if cov_start is not None:
+        gaps.append(
+            f"dividend_yield: 湖 corporate_actions 仅覆盖 {cov_start}..{cov_end} → 过去 12 个月窗口"
+            f"（(d-{DIVIDEND_WINDOW_DAYS}d, d]，按 ex_date）完整落在覆盖期内的快照才给值"
+            f"（d ≥ {(date.fromisoformat(cov_start) + timedelta(days=DIVIDEND_WINDOW_DAYS)).isoformat()}），"
+            "更早置 None；窗口完整且无现金分红记 0.0；送转不复权到分红口径"
+        )
+    return idx, cov_start, cov_end
+
+
 # ---------------------------------------------------------------------------
 # 快照日组装
 # ---------------------------------------------------------------------------
@@ -640,6 +915,8 @@ def _assemble_day(
     val_idx: Mapping[str, Mapping[str, Mapping[str, float | None]]],
     fin_idx: Mapping[str, Mapping[str, Mapping[str, float | None]]],
     ind_idx: Mapping[str, Mapping[str, str]],
+    div_idx: Mapping[str, tuple[Sequence[str], Sequence[float]]] | None = None,
+    div_cov_start: str | None = None,
 ) -> list[dict[str, Any]]:
     """组装快照日 d 的 screen() 输入行（与每日快照库同构）。"""
     pl = _require_polars()
@@ -647,6 +924,7 @@ def _assemble_day(
     val_by_code = val_idx.get(d) or {}
     fin_by_code = fin_idx.get(d) or {}
     ind_by_code = _industry_at(ind_idx, d)
+    div_idx = div_idx if div_idx is not None else {}
     rows: list[dict[str, Any]] = []
     for code, sub in daily_by_code.items():
         day_rows = sub.filter(pl.col("trade_date") == pd)
@@ -687,6 +965,9 @@ def _assemble_day(
         fin = fin_by_code.get(code) or {}
         for k in FIN_METRICS:
             metrics[k] = fin.get(k)
+        metrics["dividend_yield"] = dividend_yield_for(
+            div_idx.get(code), d, metrics["close"], cov_start=div_cov_start
+        )
         industry = ind_by_code.get(code)
         rows.append(
             {

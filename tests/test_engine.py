@@ -94,6 +94,20 @@ class TestExclusions(unittest.TestCase):
         v, _ = check_exclusions(_row("5", "某银行", "银行", debt_ratio=92.0), self.RULES, date(2026, 12, 30))
         self.assertEqual(v, [])
 
+    def test_sw_code_prefix_debt_exempt(self) -> None:
+        """面板行业是 SW 二级码（无中文名）：480*=银行、490*=非银金融按前缀豁免高负债。"""
+        rules = [dict(r) for r in self.RULES]
+        rules[2] = {**rules[2], "exempt_industry_prefixes": ["480", "490"]}
+        v, _ = check_exclusions(_row("9", "某银行", "480300", debt_ratio=92.0), rules, date(2026, 12, 30))
+        self.assertEqual(v, [])
+        v2, _ = check_exclusions(_row("10", "某券商", "490100", debt_ratio=85.0), rules, date(2026, 12, 30))
+        self.assertEqual(v2, [])
+        v3, _ = check_exclusions(_row("11", "某制造", "270100", debt_ratio=92.0), rules, date(2026, 12, 30))
+        self.assertIn("高负债", v3)
+        # 无前缀配置时 SW 码不豁免（保持原行为）
+        v4, _ = check_exclusions(_row("12", "某银行", "480300", debt_ratio=92.0), self.RULES, date(2026, 12, 30))
+        self.assertIn("高负债", v4)
+
     def test_non_bank_high_debt_violates(self) -> None:
         v, _ = check_exclusions(_row("6", "某制造", "机械设备", debt_ratio=92.0), self.RULES, date(2026, 12, 30))
         self.assertIn("高负债", v)

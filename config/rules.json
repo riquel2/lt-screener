@@ -40,7 +40,8 @@
       "field": "debt_ratio",
       "op": ">",
       "value": 80,
-      "exempt_industries": ["银行", "非银金融", "保险", "证券", "多元金融", "金融服务", "信托"]
+      "exempt_industries": ["银行", "非银金融", "保险", "证券", "多元金融", "金融服务", "信托"],
+      "exempt_industry_prefixes": ["480", "490"]
     },
     {
       "id": "liquidity",
