@@ -36,6 +36,25 @@ class TestStore(unittest.TestCase):
             self.assertEqual(len(load_snapshot(conn, "2026-12-25")), 2)
             conn.close()
 
+    def test_bad_close_guard(self) -> None:
+        """close≤0/非数值的行是抓取垃圾，写入时必须丢弃（2027-01-01 audit 硬失败教训）。"""
+        with tempfile.TemporaryDirectory() as td:
+            conn = connect(Path(td) / "t.db")
+            rows = build_demo_rows()[:3]
+            poisoned = [
+                dict(rows[0]),
+                dict(rows[1], metrics={**rows[1]["metrics"], "close": 0}),
+                dict(rows[2], metrics={**rows[2]["metrics"], "close": "12.34"}),
+            ]
+            n = save_snapshot(conn, "2026-12-25", poisoned, "2026-12-25 20:00:00")
+            self.assertEqual(n, 1)
+            back = load_snapshot(conn, "2026-12-25")
+            self.assertEqual([r["code"] for r in back], [rows[0]["code"]])
+            # close 缺失（None）不算垃圾：正常落库
+            n2 = save_snapshot(conn, "2026-12-25", [dict(rows[0], metrics={k: v for k, v in rows[0]["metrics"].items() if k != "close"})], "2026-12-25 21:00:00")
+            self.assertEqual(n2, 1)
+            conn.close()
+
     def test_empty_db(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             conn = connect(Path(td) / "t.db")

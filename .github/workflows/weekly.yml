@@ -144,7 +144,14 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            npx --yes wrangler@latest pages deploy out/ui \
+            # 合并目录：股票看板（当天构建）+ 基金看板（仓库内静态产物）。
+            # 直接 deploy out/ui 会整体替换站点、把 fund_dashboard.html 顶掉。
+            mkdir -p site_dist
+            cp -r out/ui/. site_dist/
+            if [ -f fund_poc/out/fund_dashboard.html ]; then
+              cp fund_poc/out/fund_dashboard.html site_dist/
+            fi
+            npx --yes wrangler@latest pages deploy site_dist \
               --project-name lt-screener \
               --commit-message "dashboard $DATE" \
               --commit-dirty=true

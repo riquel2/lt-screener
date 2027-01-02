@@ -55,18 +55,33 @@ def save_snapshot(
         rows: 规范化行，含 code / name / industry / listed_date / metrics。
         updated_at: 写入时间戳（ISO 字符串）。
     """
-    payload = [
-        (
-            snap_date,
-            str(r.get("code")),
-            r.get("name"),
-            r.get("industry"),
-            r.get("listed_date"),
-            json.dumps(r.get("metrics") or {}, ensure_ascii=False),
-            updated_at,
+    # 写入护栏：close 存在但 ≤0 或非数值的行是抓取垃圾（节假日/停牌源偶发返回 0 或空串），
+    # 直接丢弃并告警——否则 audit 会对整个快照日硬失败（2027-01-01 教训）。
+    # 判据与 audit.check_snapshot 的 bad_price 完全一致，避免两边口径漂移。
+    skipped_bad_close: list[str] = []
+    payload = []
+    for r in rows:
+        metrics = r.get("metrics") or {}
+        close = metrics.get("close")
+        if close is not None and (not isinstance(close, (int, float)) or close <= 0):
+            skipped_bad_close.append(str(r.get("code")))
+            continue
+        payload.append(
+            (
+                snap_date,
+                str(r.get("code")),
+                r.get("name"),
+                r.get("industry"),
+                r.get("listed_date"),
+                json.dumps(metrics, ensure_ascii=False),
+                updated_at,
+            )
         )
-        for r in rows
-    ]
+    if skipped_bad_close:
+        print(
+            f"[store] 快照 {snap_date} 丢弃 {len(skipped_bad_close)} 条 close≤0/非数值的行："
+            f"{','.join(skipped_bad_close[:10])}{'…' if len(skipped_bad_close) > 10 else ''}"
+        )
     if not payload:
         return 0
     with conn:  # 同一事务：删旧 + 写新，中途失败整体回滚

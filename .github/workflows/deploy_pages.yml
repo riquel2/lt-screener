@@ -1,0 +1,51 @@
+name: deploy-pages
+
+# 只部署看板静态产物（不跑抓取管线、不动账本），手动触发。
+# 用途：
+# 1) 新静态页面（如基金看板 fund_dashboard.html）即时上线，不用等下一个交易日；
+# 2) 日常管线因 audit 硬失败等原因没走到部署步骤时，手动补发最新已提交版本。
+# 站点内容 = out/ui（股票看板）+ fund_poc/out/fund_dashboard.html（基金看板），
+# 与 weekly.yml 的部署目录保持同一合并口径。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Collect dashboard files
+        run: |
+          mkdir -p site_dist
+          cp -r out/ui/. site_dist/
+          if [ -f fund_poc/out/fund_dashboard.html ]; then
+            cp fund_poc/out/fund_dashboard.html site_dist/
+          else
+            echo "fund_poc/out/fund_dashboard.html 不存在，仅部署股票看板"
+          fi
+          ls -la site_dist/
+
+      - name: Deploy to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            npx --yes wrangler@latest pages deploy site_dist \
+              --project-name lt-screener \
+              --commit-message "manual pages deploy ${GITHUB_SHA::7}" \
+              --commit-dirty=true
+          else
+            echo "CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secret 未配置，跳过部署"
+            exit 1
+          fi
