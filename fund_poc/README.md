@@ -39,7 +39,17 @@
 
 形态变化（hard_fail>3 / 差额>2pp / 日期不吻合）→ 降级 `residual_review` 重新人工核查。
 规则实现与回归用例：`scripts/poc_residual_v2.py`（KNOWN_VENDOR_ERRORS）、
-`scripts/regression_cases.py`（离线，33 项断言：对账/归档/双掩码/守卫）。
+`scripts/regression_cases.py`（离线，36 项断言：覆盖率对账 / 归档规则 /
+三掩码影子池 / 持仓守卫）。断言数以脚本实际输出为准。
+
+## 2027-04 第二期基线运行清单
+
+1. 季末快照后运行 `scale_ledger.py`（append-only）与 `shadow_v1.py`，产出第二期基线。
+2. **首次换手核对**：换手率计算必须用动态分母（当期实际入选数），口径与股票端
+   `shadow_ledger` 一致；空仓记 None，不做 100% 误导值。
+3. **review_needed 清零核对**：首期台账 14 只 review_needed 中仍在池内者复核归因
+   （迷你化塌缩 vs 正常调仓），扩池后新入池基金的异常分类不得静默放行。
+4. 快照 PII 无关紧要，宇宙表快照按季累积——历史 PIT 回放依赖前瞻序列，勿重跑历史。
 
 ## 白名单与例外边界规则（用户指定）
 
