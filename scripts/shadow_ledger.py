@@ -157,8 +157,8 @@ def main() -> None:
         else:
             rec["returns"][name] = None
             rec["top30_n"][name] = None
-        # 换手（对上一期 Top30 按代码交集）
-        if prev and (by_date.get(prev) or {}):
+        # 换手（对上一期 Top30 按代码交集）；入选 0 只时不计（空仓换手 100% 是误导值）
+        if top and prev and (by_date.get(prev) or {}):
             prev_top = set(_topn(by_date[prev], args.top))
             # 换手分母用当期实际入选数：池子 <30 时 top 不足 30 只，除以 30 会虚增换手
             rec["turnover"][name] = 1.0 - len(set(top) & prev_top) / max(1, len(top))
