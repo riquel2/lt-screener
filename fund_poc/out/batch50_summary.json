@@ -1,0 +1,25 @@
+{
+  "run_at": "2027-01-02 21:39:37",
+  "n_universe": 50,
+  "active": 44,
+  "lifecycle_new": [
+    "023331",
+    "024483",
+    "162413",
+    "510820"
+  ],
+  "rejected_candidates": {
+    "000006": "first_day=2019-03-19",
+    "000155": "fetch_fail",
+    "000158": "fetch_fail",
+    "000159": "fetch_fail",
+    "000166": "fetch_fail"
+  },
+  "nav_ok": 40,
+  "nav_fail": [],
+  "fail_detail": [],
+  "holdings_top10_rows": 6502,
+  "holdings_full_rows": 38483,
+  "holdings_truncated_periods": 19100,
+  "elapsed_sec": 201.9
+}

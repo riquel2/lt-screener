@@ -101,32 +101,12 @@ def build(code: str, data: dict) -> tuple[pd.DataFrame, dict]:
                 continue
             splits[pd.Timestamp(row["拆分折算日"])] = f
 
-    # 财富口径递推
-    wealth = np.ones(len(nav))
-    for i in range(1, len(nav)):
-        date_i = nav["净值日期"].iloc[i]
-        prev_nav = nav["单位净值"].iloc[i - 1]
-        cur_nav = nav["单位净值"].iloc[i]
-        d = divs.get(date_i, 0.0)
-        f = splits.get(date_i, 1.0)
-        wealth[i] = wealth[i - 1] * f * (cur_nav + d) / prev_nav
-    nav["adj_wealth"] = wealth
-
-    # ---- V1 事件级对齐（东财日增长率 = 独立基准） ----
+    # ---- V1a 拆分/折算事件预核对（先核对、后应用；162413 实训） ----
+    # 分级基金的「份额折算」多为 A/B 子份额折算，对母基金净值序列没有 nav 重置效果
+    # （162413 实测 5/7 连续性失败）；连续性核对失败的折算不得机械应用，剔除并记录。
     v1_events, v1_fail = [], []
-    for ex_date, d in sorted(divs.items()):
-        idx = nav.index[nav["净值日期"] == ex_date]
-        if len(idx) == 0 or idx[0] == 0:
-            v1_fail.append({"type": "div", "date": str(ex_date.date()), "issue": "除息日不在净值序列"})
-            continue
-        i = idx[0]
-        calc = ((nav["单位净值"].iloc[i] + d) / nav["单位净值"].iloc[i - 1] - 1) * 100
-        pub = nav["日增长率"].iloc[i]
-        ok = pub == pub and abs(calc - pub) <= TOL_PP  # pub 非 NaN
-        v1_events.append({"type": "div", "date": str(ex_date.date()), "D": round(d, 4),
-                          "calc_pct": round(calc, 4), "published_pct": pub, "pass": bool(ok)})
-        if not ok:
-            v1_fail.append(v1_events[-1])
+    skipped_splits: list[str] = []
+    to_skip: list[pd.Timestamp] = []
     for z_date, f in sorted(splits.items()):
         idx = nav.index[nav["净值日期"] == z_date]
         if len(idx) == 0 or idx[0] == 0:
@@ -138,6 +118,37 @@ def build(code: str, data: dict) -> tuple[pd.DataFrame, dict]:
         ok = abs(cont - 1.0) <= TOL_SPLIT and (pub != pub or abs(pub) <= 0.5)
         v1_events.append({"type": "split", "date": str(z_date.date()), "f": f,
                           "continuity": round(cont, 6), "published_pct": pub, "pass": bool(ok)})
+        if ok:
+            continue
+        v1_fail.append(v1_events[-1])
+        skipped_splits.append(str(z_date.date()))
+        to_skip.append(z_date)
+    for k in to_skip:
+        del splits[k]
+
+    # 财富口径递推
+    wealth = np.ones(len(nav))
+    for i in range(1, len(nav)):
+        date_i = nav["净值日期"].iloc[i]
+        prev_nav = nav["单位净值"].iloc[i - 1]
+        cur_nav = nav["单位净值"].iloc[i]
+        d = divs.get(date_i, 0.0)
+        f = splits.get(date_i, 1.0)
+        wealth[i] = wealth[i - 1] * f * (cur_nav + d) / prev_nav
+    nav["adj_wealth"] = wealth
+
+    # ---- V1b 分红事件级对齐（东财日增长率 = 独立基准） ----
+    for ex_date, d in sorted(divs.items()):
+        idx = nav.index[nav["净值日期"] == ex_date]
+        if len(idx) == 0 or idx[0] == 0:
+            v1_fail.append({"type": "div", "date": str(ex_date.date()), "issue": "除息日不在净值序列"})
+            continue
+        i = idx[0]
+        calc = ((nav["单位净值"].iloc[i] + d) / nav["单位净值"].iloc[i - 1] - 1) * 100
+        pub = nav["日增长率"].iloc[i]
+        ok = pub == pub and abs(calc - pub) <= TOL_PP  # pub 非 NaN
+        v1_events.append({"type": "div", "date": str(ex_date.date()), "D": round(d, 4),
+                          "calc_pct": round(calc, 4), "published_pct": pub, "pass": bool(ok)})
         if not ok:
             v1_fail.append(v1_events[-1])
 
@@ -184,6 +195,7 @@ def build(code: str, data: dict) -> tuple[pd.DataFrame, dict]:
         "first": str(nav["净值日期"].iloc[0].date()),
         "last": str(nav["净值日期"].iloc[-1].date()),
         "n_dividends": len(divs), "n_splits": len(splits),
+        "skipped_splits": skipped_splits,
         "unparsed_events": unparsed,
         "adj_total_return_pct": round(adj_ret_total, 2),
         "cum_nav_total_return_pct": round(cum_ret, 2),

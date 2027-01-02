@@ -67,6 +67,27 @@ def build_registry() -> dict:
                 "evidence_url": "https://fund.eastmoney.com/gonggao/024483,AN202612241833066760.html",
                 "evidence_date": "2026-12-24", "added_at": "2027-01-02", "source": "人工检索-东财清盘公告",
             },
+            # 2027-01-02 扩库新增：真实吸收合并 + 清算终止（证据均为监管/交易所公告）
+            {
+                # 上证上海改革发展主题ETF 并入 中证上海国企ETF(510900)。
+                # 三日期实测错位 41 天：决议生效 2019-07-09 -> 份额转换基准/净值终止 2019-08-19。
+                # 登记表必须记 conversion_date（份额转换基准日），否则规模台账 ±45 天
+                # 塌缩窗口相对决议日会漏标/误标（41 天仅剩 4 天余量）。
+                "code": "510820", "name": "上海改革ETF", "event_type": "合并",
+                "event_date": "2019-08-19",          # 份额转换基准日 = 净值序列终止日（实测 510820 净值止于此）
+                "conversion_date": "2019-08-19",
+                "resolution_effective_date": "2019-07-09",  # 双持有人大会决议生效日
+                "delist_date": "2019-08-20",
+                "absorbing_code": "510900",
+                "evidence_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/2019-08-14/510820_20190815_2.pdf",
+                "evidence_date": "2019-08-15", "added_at": "2027-01-02", "source": "人工检索-上交所终止上市公告",
+            },
+            {
+                "code": "162413", "name": "华宝中证1000指数", "event_type": "清盘",
+                "event_date": "2025-01-09",          # 最后运作日；2025-01-10 进入清算，清算结束 2025-01-16
+                "evidence_url": "https://data.eastmoney.com/notices/detail/08456/AN202502141643088311.html",
+                "evidence_date": "2025-01-09", "added_at": "2027-01-02", "source": "人工检索-东财终止业务公告/清算报告",
+            },
         ],
     }
 
@@ -90,12 +111,28 @@ def validate_registry(registry: dict) -> list[str]:
         for field in ("event_date", "evidence_date", "added_at"):
             if not e.get(field):
                 errors.append(f"{code}: 缺 {field}")
-        if e.get("evidence_date") and e.get("event_date") and e["evidence_date"] < e["event_date"]:
-            errors.append(f"{code}: 公告日 {e['evidence_date']} 早于事件日 {e['event_date']}")
+        if e.get("event_type") == "合并":
+            # 合并公告是预告性的：终止上市公告(510820 实测 2019-08-15)宣布未来数日后的
+            # 份额转换基准日(2019-08-19)，故对合并事件校验锚点是决议生效日而非转换日
+            res = e.get("resolution_effective_date")
+            if not res:
+                errors.append(f"{code}: 合并事件缺 resolution_effective_date（决议生效日）")
+            elif e.get("evidence_date") and e["evidence_date"] < res:
+                errors.append(f"{code}: 公告日 {e['evidence_date']} 早于决议生效日 {res}")
+            if e.get("conversion_date") and res and e["conversion_date"] < res:
+                errors.append(f"{code}: 转换基准日 {e['conversion_date']} 早于决议生效日 {res}")
+        else:
+            # 清盘公告在事件后发布（事实型），公告日不得早于事件日
+            if e.get("evidence_date") and e.get("event_date") and e["evidence_date"] < e["event_date"]:
+                errors.append(f"{code}: 公告日 {e['evidence_date']} 早于事件日 {e['event_date']}")
         if e.get("added_at") and e.get("evidence_date") and e["added_at"] < e["evidence_date"]:
             errors.append(f"{code}: 登记日 {e['added_at']} 早于公告日 {e['evidence_date']}")
         if e.get("event_type") == "合并" and not e.get("absorbing_code"):
             errors.append(f"{code}: 合并事件缺 absorbing_code（吸收方代码映射）")
+        # 510820 实证：决议生效日(2019-07-09) 与净值衔接日(份额转换基准日 2019-08-19) 错位 41 天，
+        # 仅记决议日会让规模台账 ±45 天窗口只剩 4 天余量——转换基准日必填
+        if e.get("event_type") == "合并" and not e.get("conversion_date"):
+            errors.append(f"{code}: 合并事件缺 conversion_date（份额转换基准日，净值衔接对齐依据）")
     return errors
 
 
@@ -161,7 +198,7 @@ def main() -> int:
     for asof in ["2025-06-30", "2026-06-30", "2027-01-02"]:
         pool = as_of(snap, snapshot_ts, registry, asof)
         counts = pool["lifecycle_status"].value_counts().to_dict()
-        sample_codes = [c for c in ["017419", "010850", "023331", "024483"]]
+        sample_codes = [c for c in ["017419", "010850", "023331", "024483", "510820", "162413", "512950"]]
         states = pool[pool["基金代码"].isin(sample_codes)][["基金代码", "lifecycle_status"]].values.tolist()
         report.append(f"as_of {asof}: {counts} | 样本状态: {states}")
     text = "# 宇宙表 v1 PIT 自测\n\n" + "\n".join(f"- {r}" for r in report)

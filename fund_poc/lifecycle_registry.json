@@ -50,6 +50,30 @@
       "evidence_date": "2026-12-24",
       "added_at": "2027-01-02",
       "source": "人工检索-东财清盘公告"
+    },
+    {
+      "code": "510820",
+      "name": "上海改革ETF",
+      "event_type": "合并",
+      "event_date": "2019-08-19",
+      "conversion_date": "2019-08-19",
+      "resolution_effective_date": "2019-07-09",
+      "delist_date": "2019-08-20",
+      "absorbing_code": "510900",
+      "evidence_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/2019-08-14/510820_20190815_2.pdf",
+      "evidence_date": "2019-08-15",
+      "added_at": "2027-01-02",
+      "source": "人工检索-上交所终止上市公告"
+    },
+    {
+      "code": "162413",
+      "name": "华宝中证1000指数",
+      "event_type": "清盘",
+      "event_date": "2025-01-09",
+      "evidence_url": "https://data.eastmoney.com/notices/detail/08456/AN202502141643088311.html",
+      "evidence_date": "2025-01-09",
+      "added_at": "2027-01-02",
+      "source": "人工检索-东财终止业务公告/清算报告"
     }
   ]
 }

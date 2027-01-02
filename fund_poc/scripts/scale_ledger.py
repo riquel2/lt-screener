@@ -27,6 +27,15 @@ OUT_DIR = Path(__file__).resolve().parent.parent / "out"
 LEDGER = OUT_DIR / "scale_ledger.csv"
 REGISTRY_PATH = Path(__file__).resolve().parent.parent / "lifecycle_registry.json"
 
+
+def ledger_funds() -> dict[str, str]:
+    """台账覆盖：探查脚本 10 只 ∪ 生命周期登记表全部样本（清盘基金规模仍可达，首盘已实证）。"""
+    registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    funds = dict(FUNDS)
+    for e in registry.get("entries", []):
+        funds.setdefault(e["code"], e.get("name", ""))
+    return funds
+
 ANOMALY_PCT = 50.0
 COLLAPSE_WINDOW_DAYS = 45
 COLS = ["fetched_at", "fund_code", "quarter", "scale_yi", "mom_pct",
@@ -63,7 +72,7 @@ def main() -> int:
 
     new_rows, dedup = [], 0
     anomalies = {"liquidation_collapse": 0, "review_needed": 0}
-    for code, name in FUNDS.items():
+    for code, name in ledger_funds().items():
         try:
             data = fetch_pingzhong(code)
         except Exception as e:  # noqa: BLE001
