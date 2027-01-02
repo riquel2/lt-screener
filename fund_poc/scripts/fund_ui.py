@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import ast
 import json
+import re
 import sys
 from html import escape
 from pathlib import Path
@@ -36,6 +38,32 @@ def _num(v):
     return None if f != f else f
 
 
+def _format_res_detail(raw) -> str:
+    """把 residual_attribution.csv 的 Python repr 明细压成可读短摘要，杜绝半截字典。"""
+    if raw is None or not isinstance(raw, str):
+        return ""
+    if raw.startswith(("archived:", "skipped_splits=", "合并摘牌")):
+        return raw
+    head = re.search(r"hard_fail=(\d+)\s+buildup_exception=(\d+)\s+max_pp=([0-9.eE+-]+)", raw)
+    if not head:
+        return raw[:120] + ("…" if len(raw) > 120 else "")
+    hf, be, mx = head.group(1), head.group(2), float(head.group(3))
+    samples = []
+    m = re.search(r"sample=(\[.*\])\s*$", raw, re.S)
+    if m:
+        try:
+            literal = re.sub(r"Timestamp\('([^']+)'\)", r"'\1'", m.group(1))
+            for p in ast.literal_eval(literal)[:2]:
+                day = str(p.get("净值日期", ""))[:10]
+                g, a = _num(p.get("日增长率")), _num(p.get("adj_ret_pct"))
+                diff = None if (g is None or a is None) else a - g
+                samples.append(f"{day}({'+' if diff >= 0 else ''}{diff:.3f}pp)" if diff is not None else day)
+        except (ValueError, SyntaxError, TypeError, AttributeError):
+            pass
+    return (f"hard_fail={hf} · 建仓期例外={be} · 最大差={mx:.3f}pp"
+            + (" · 样本 " + " / ".join(samples) if samples else ""))
+
+
 def load_data() -> dict:
     snap = pd.read_csv(OUT_DIR / "universe_snapshot.csv", dtype={"基金代码": str})
     name_map = dict(zip(snap["基金代码"], snap["基金简称"]))
@@ -61,6 +89,11 @@ def load_data() -> dict:
     latest_led = {}
     for r in led.to_dict("records"):
         latest_led[r["fund_code"]] = r
+    hist_anom: dict[str, int] = {}
+    for r in led.to_dict("records"):
+        ac = r.get("anomaly_class")
+        if ac and ac == ac:
+            hist_anom[r["fund_code"]] = hist_anom.get(r["fund_code"], 0) + 1
 
     funds = []
     for code in sorted(cv.keys()):
@@ -81,8 +114,9 @@ def load_data() -> dict:
             "scale_yi": _num(l.get("scale_yi")),
             "mom_pct": _num(l.get("mom_pct")),
             "anomaly": "" if not l.get("anomaly_class") or l["anomaly_class"] != l["anomaly_class"] else str(l["anomaly_class"]),
+            "anomaly_hist": int(hist_anom.get(code, 0)),
             "attribution": str(r.get("attribution", "")),
-            "res_detail": "" if not r.get("detail") or r["detail"] != r["detail"] else str(r["detail"])[:120],
+            "res_detail": _format_res_detail("" if not r.get("detail") or r["detail"] != r["detail"] else str(r["detail"])),
             "pit_status": pit_status.get(code, "unknown"),
             "quarter": "" if not l.get("quarter") or l["quarter"] != l["quarter"] else str(l["quarter"]),
         })
@@ -99,16 +133,21 @@ def load_data() -> dict:
         "collapse": int((led["anomaly_class"] == "liquidation_collapse").sum()),
         "quarters": int(led["quarter"].nunique()),
     }
+    snapshot_quarter = str(led["quarter"].max())
+    # 名称由宇宙表注入，避免与代码串台；日期/差额与 poc_residual_v2.KNOWN_VENDOR_ERRORS 对齐
     known = [
-        {"code": "000031", "date": "2020-07-29", "delta": "1.64pp", "note": "华夏复兴混合A，东财单日错报"},
-        {"code": "000220", "date": "2013-11-07", "delta": "1.71pp", "note": "富国医疗保健行业混合A，日增长率报 0"},
+        {"code": code, "date": date, "delta": delta, "note": f"{name_map.get(code, code)}，{desc}"}
+        for code, date, delta, desc in [
+            ("000031", "2020-07-29", "1.64pp", "东财单日错报"),
+            ("000220", "2013-11-07", "1.71pp", "日增长率报 0"),
+        ]
     ]
     return {
         "meta": meta, "signal_date": SIGNAL_DATE,
         "funds": funds, "pool_size": len(pool_codes), "replay_size": len(rs),
         "conc_size": int((cov["bucket"] == "shadow_pool").sum()),
         "pit_excluded": 2, "universe_size": len(cov),
-        "smoke": smoke, "ledger": ledger_stats, "known": known,
+        "smoke": smoke, "ledger": ledger_stats, "snapshot_quarter": snapshot_quarter, "known": known,
         "reg": reg.get("entries", []), "weights": WEIGHTS_DEFAULT,
     }
 
@@ -169,7 +208,7 @@ h1{margin:0;font-size:20px;letter-spacing:-.2px}
 .warn-pill{background:var(--warn-soft);color:var(--warn);font-weight:600;padding:5px 11px;border-radius:99px}
 .tabs{display:flex;gap:4px;margin:18px 0 16px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
-.tab{appearance:none;border:0;background:transparent;padding:10px 14px 11px;color:var(--sub);font-size:14px;font-weight:500;cursor:pointer;text-decoration:none;white-space:nowrap}
+.tab{appearance:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;border-radius:8px 8px 0 0;background:transparent;padding:10px 14px 11px;color:var(--sub);font-size:14px;font-weight:500;cursor:pointer;text-decoration:none;white-space:nowrap}
 .tab:hover{color:var(--ink);background:#eef1f6}
 .tab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
 .stat-row{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px}
@@ -418,12 +457,12 @@ footer{margin-top:32px;color:var(--muted);font-size:11.5px;text-align:center}
       ['观测分中位数', med.toFixed(1), '0–100，风控/数据质量，非选基 alpha'],
       ['Top5 合计中位数', fmtPct(t5med), '70% 集中度告警线：0 只触发'],
       ['覆盖率不足 0.5', covAlert, '影子池内（预注册分流）'],
-      ['规模台账异常', scaleAlert, '台账 '+D.ledger.rows+' 行 / '+D.ledger.funds+' 只 · review '+D.ledger.review+' / collapse '+D.ledger.collapse]
+      ['当期规模异常（最新季）', scaleAlert, '最新季 '+D.snapshot_quarter+'；历史累计 review '+D.ledger.review+' / collapse '+D.ledger.collapse]
     ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="d">'+x[2]+'</div></div>';}).join('');
     $('#stats').innerHTML = html;
     var s=D.smoke;
     $('#smoke').textContent = s.period+'：组合 '+s.port_ret+'% / 沪深300 '+s.bench_ret+'%（超额 '+s.excess_pp+'pp），组合最大回撤 '+s.mdd+'%（基准 '+s.bench_mdd+'%），月度胜率 '+s.win_rate+'%，日收益相关 '+s.corr+'。仅验证管线可算，不得用于评估选基能力。';
-    $('#pool-note').innerHTML = '集中度告警（Top5&gt;70%）：无 ｜ 规模台账 '+D.ledger.rows+' 行 / '+D.ledger.funds+' 只（'+D.ledger.quarters+' 个季度），review_needed '+D.ledger.review+' / liquidation_collapse '+D.ledger.collapse;
+    $('#pool-note').innerHTML = '集中度告警（Top5&gt;70%）：无 ｜ 规模台账 '+D.ledger.rows+' 行 / '+D.ledger.funds+' 只（'+D.ledger.quarters+' 个季度）：<b>当期面板按最新季（'+D.snapshot_quarter+'）判定，池内 '+scaleAlert+' 只异常</b>；历史台账累计 review_needed '+D.ledger.review+' / liquidation_collapse '+D.ledger.collapse+'（跨季含已清盘样本，不回写当期面板）。';
   }
   function renderTable(){
     var arr = visible();
@@ -464,7 +503,7 @@ footer{margin-top:32px;color:var(--muted);font-size:11.5px;text-align:center}
       +'<div><small>Top5 合计 / HHI</small><b>'+fmtPct(f.top5)+' / '+fmtNum(f.hhi,4)+'</b></div>'
       +'<div><small>覆盖率 / 最大连续缺失</small><b>'+fmtPct(f.coverage)+' / '+(f.max_missing==null?'—':f.max_missing)+'</b></div>'
       +'<div><small>规模(亿) / 季度</small><b>'+fmtNum(f.scale_yi)+' / '+esc(f.quarter)+'</b></div>'
-      +'<div><small>份额变动 / 异常</small><b class="'+momClass(f.mom_pct)+'">'+(f.mom_pct==null?'—':(f.mom_pct>0?'+':'')+f.mom_pct.toFixed(1)+'%')+' / '+esc(f.anomaly||'无')+'</b></div>'
+      +'<div><small>份额变动 / 当期异常</small><b class="'+momClass(f.mom_pct)+'">'+(f.mom_pct==null?'—':(f.mom_pct>0?'+':'')+f.mom_pct.toFixed(1)+'%')+' / '+esc(f.anomaly||'最新季无')+(f.anomaly_hist?'（历史 '+f.anomaly_hist+' 季次）':'')+'</b></div>'
       +'<div><small>复权归因</small><b>'+esc(f.attribution||'—')+'</b></div>'
       +'<div><small>PIT 状态</small><b>'+esc(f.pit_status)+'</b></div>'
       +'</div>'

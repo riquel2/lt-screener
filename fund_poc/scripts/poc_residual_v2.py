@@ -25,11 +25,12 @@ OUT_DIR = HERE.parent / "out"
 # 已归档东财单日错报（2027-01-02 人工核查，规则见 README「错报归档」）：
 # 单日 hard_fail、差额 <=2pp、当日无分红/拆分事件 -> 记录在案不修数据、不重复核查。
 # 扩库新增前必须先对照本表，避免同一笔错报被反复当作数据缺口排查。
+# 注意：备注不硬编码基金简称，由宇宙表 name_map 注入，避免代码-名称串台。
 KNOWN_VENDOR_ERRORS: dict[str, dict] = {
     "000031": {"date": "2020-07-29", "max_pp": 1.64,
-               "note": "华夏回报2号：2020-07-29 日增长率 3.2782 vs 复权 4.91，东财单日错报"},
+               "note": "2020-07-29 日增长率 3.2782 vs 复权 4.91，东财单日错报"},
     "000220": {"date": "2013-11-07", "max_pp": 1.71,
-               "note": "中欧新蓝筹A：2013-11-07 日增长率报 0 vs 复权 -1.71，东财单日错报"},
+               "note": "2013-11-07 日增长率报 0 vs 复权 -1.71，东财单日错报"},
 }
 
 
@@ -87,7 +88,7 @@ def main() -> int:
             # 已归档错报：形态未变（单日、<=2pp、日期吻合）-> 不重复核查
             attr = "known_vendor_error"
             info = KNOWN_VENDOR_ERRORS[code]
-            detail = f"archived: {info['note']}"
+            detail = f"archived: {name_map.get(code, code)}：{info['note']}"
         else:
             attr = "residual_review"
             detail = (f"hard_fail={hard_fail} buildup_exception={buildup} "
