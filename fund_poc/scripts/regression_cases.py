@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -89,6 +90,35 @@ def r2_known_vendor_error_rule() -> None:
               and date in str(sub.iloc[0]["detail"]))
         check(f"R2.7 {code} 归档已落盘且含 {date}", ok,
               sub.iloc[0][["attribution", "detail"]].to_dict() if not sub.empty else "缺行")
+    # 源头串台门禁：归档备注不硬编码基金简称（简称一律由宇宙表 name_map 注入）。
+    # 不只比精确简称——历史串台用的是别名（华夏回报2号 / 中欧新蓝筹A），
+    # 故同时扫 4–6 字中文系列词干，在出 CSV 前即拦下。
+    snap = pd.read_csv(OUT_DIR / "universe_snapshot.csv", dtype={"基金代码": str})
+    name_map = dict(zip(snap["基金代码"], snap["基金简称"]))
+    names = [str(n) for n in snap["基金简称"].dropna().unique() if len(str(n)) >= 4]
+    tokens = set(names)
+    for n in names:
+        m = re.match(r"[\u4e00-\u9fff]{4,}", n)
+        if m:
+            run = m.group(0)
+            tokens.update(run[:L] for L in range(4, min(7, len(run)) + 1))
+    bad_notes = []
+    for code, info in KNOWN_VENDOR_ERRORS.items():
+        hits = [t for t in tokens if t in info["note"]]
+        if hits:
+            bad_notes.append((code, hits[:3]))
+    check("R2.8 归档备注不含基金简称/系列词干", not bad_notes, bad_notes)
+    bad_detail = []
+    for code in KNOWN_VENDOR_ERRORS:
+        sub = r[r["fund_code"] == code]
+        if sub.empty:
+            bad_detail.append((code, "缺行"))
+            continue
+        detail = str(sub.iloc[0]["detail"])
+        prefix = f"archived: {name_map.get(code, code)}："
+        if not detail.startswith(prefix):
+            bad_detail.append((code, detail[:80]))
+    check("R2.9 CSV 归档明细名称与宇宙表一致", not bad_detail, bad_detail)
 
 
 def r3_verify_before_apply() -> None:
