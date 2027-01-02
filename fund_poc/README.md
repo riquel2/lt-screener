@@ -39,9 +39,11 @@
 
 形态变化（hard_fail>3 / 差额>2pp / 日期不吻合）→ 降级 `residual_review` 重新人工核查。
 归档备注**不硬编码基金简称/系列词干**，简称一律由宇宙表 `name_map` 注入，防止代码-名称串台。
+若 R2.8 对通用词干误报，只在 `regression_cases.STEM_STOPWORDS` 登记收窄，不得关闭断言；
+改完 `KNOWN_VENDOR_ERRORS` 须先重刷 `residual_attribution.csv` 再跑回归，R2.10 逐字校验防旧 CSV 假阴性。
 规则实现与回归用例：`scripts/poc_residual_v2.py`（KNOWN_VENDOR_ERRORS）、
-`scripts/regression_cases.py`（离线，34 项断言：覆盖率对账 / 归档规则含「备注不含基金简称/系列词干」
-与「CSV 归档明细名称对齐宇宙表」源头门禁 / 三掩码影子池 / 持仓守卫）。断言数以脚本实际输出为准。
+`scripts/regression_cases.py`（离线，35 项断言：覆盖率对账 / 归档规则含备注零基金名、CSV 名称对齐与逐字一致
+三道源头门禁 / 三掩码影子池 / 持仓守卫）。断言数以脚本实际输出为准。
 
 ## 2027-04 第二期基线运行清单
 

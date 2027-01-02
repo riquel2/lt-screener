@@ -26,6 +26,9 @@ from poc_residual_v2 import KNOWN_VENDOR_ERRORS, _is_known_vendor_error  # noqa:
 
 FAILS: list[str] = []
 
+# R2.8 遇到通用词干误报时的收窄白名单：只登记误报词干，禁止直接关闭该断言。
+STEM_STOPWORDS: set[str] = set()
+
 
 def check(name: str, cond: bool, detail: str = "") -> None:
     if cond:
@@ -102,6 +105,7 @@ def r2_known_vendor_error_rule() -> None:
         if m:
             run = m.group(0)
             tokens.update(run[:L] for L in range(4, min(7, len(run)) + 1))
+    tokens -= STEM_STOPWORDS
     bad_notes = []
     for code, info in KNOWN_VENDOR_ERRORS.items():
         hits = [t for t in tokens if t in info["note"]]
@@ -119,6 +123,16 @@ def r2_known_vendor_error_rule() -> None:
         if not detail.startswith(prefix):
             bad_detail.append((code, detail[:80]))
     check("R2.9 CSV 归档明细名称与宇宙表一致", not bad_detail, bad_detail)
+    # 防止改了 KNOWN_VENDOR_ERRORS 却忘重刷 CSV 的假阴性：归档明细须与备注逐字一致
+    stale = []
+    for code, info in KNOWN_VENDOR_ERRORS.items():
+        sub = r[r["fund_code"] == code]
+        if sub.empty or sub.iloc[0]["attribution"] != "known_vendor_error":
+            continue  # 形态变化已降级 residual_review 的不适用
+        expect = f"archived: {name_map.get(code, code)}：{info['note']}"
+        if str(sub.iloc[0]["detail"]) != expect:
+            stale.append((code, str(sub.iloc[0]["detail"])[:80]))
+    check("R2.10 CSV 归档明细与备注逐字一致（改源头必先重刷 CSV）", not stale, stale)
 
 
 def r3_verify_before_apply() -> None:
