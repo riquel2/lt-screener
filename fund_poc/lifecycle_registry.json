@@ -1,0 +1,55 @@
+{
+  "note": "基金生命周期事件登记表。event_type: 清盘/合并/转型。evidence 缺失的记录不得用于 PIT 判定。",
+  "entries": [
+    {
+      "code": "017419",
+      "name": "华商创新医疗混合",
+      "event_type": "清盘",
+      "event_date": "2025-12-19",
+      "evidence_url": "https://fund.eastmoney.com/gonggao/017419,AN202601201818136725.html",
+      "evidence_date": "2026-01-20",
+      "added_at": "2027-01-02",
+      "source": "人工检索-东财清算报告"
+    },
+    {
+      "code": "010850",
+      "name": "海富通富利三个月持有A",
+      "event_type": "清盘",
+      "event_date": "2025-12-17",
+      "evidence_url": "http://eid.csrc.gov.cn/fund/disclose/instance_show_pdf_id.do?instanceid=1414933",
+      "evidence_date": "2026-01-20",
+      "added_at": "2027-01-02",
+      "source": "人工检索-证监会清算报告"
+    },
+    {
+      "code": "023331",
+      "name": "华富中证A500指数A",
+      "event_type": "清盘",
+      "event_date": "2026-12-11",
+      "evidence_url": "https://fund.eastmoney.com/gonggao/023331,AN202612121832647165.html",
+      "evidence_date": "2026-12-12",
+      "added_at": "2027-01-02",
+      "source": "人工检索-东财清盘公告"
+    },
+    {
+      "code": "023332",
+      "name": "华富中证A500指数C",
+      "event_type": "清盘",
+      "event_date": "2026-12-11",
+      "evidence_url": "https://fund.eastmoney.com/gonggao/023332,AN202612121832647165.html",
+      "evidence_date": "2026-12-12",
+      "added_at": "2027-01-02",
+      "source": "人工检索-东财清盘公告"
+    },
+    {
+      "code": "024483",
+      "name": "东吴裕盈平衡混合A",
+      "event_type": "清盘",
+      "event_date": "2026-12-22",
+      "evidence_url": "https://fund.eastmoney.com/gonggao/024483,AN202612241833066760.html",
+      "evidence_date": "2026-12-24",
+      "added_at": "2027-01-02",
+      "source": "人工检索-东财清盘公告"
+    }
+  ]
+}
