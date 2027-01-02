@@ -112,6 +112,7 @@ lt-screener/
 ├── ops/                       # cron_dispatch.mjs + wrangler.toml（Cloudflare Worker 准点触发 workflow_dispatch）
 ├── scripts/check_panel_sample.py  # 面板抽样核对（按快照日出数，默认可传 YYYY-MM-DD）
 ├── scripts/replay_pick.py     # 单期回放：某信号日 Top 高分股 → 截止日收益（含基准/候选池对照）
+├── scripts/replay_horizons.py # 多期回放：6 个月/1 年/2 年持有期的评分可靠性（Top10/30、五分位、IC、n_eff 修正）
 ├── tests/                     # 283 个 unittest（panel 读湖测试在无 polars 环境自动跳过；带 polars 全量 293 条）
 ├── data/                      # screener.db、paper.db（运行时生成，不进 git，CI 用 actions/cache）
 └── out/                       # 报告输出
@@ -215,6 +216,7 @@ lt-screener/
 - `python -m lt_screener research --panel data/history_panel.sqlite`：快照与前向超额全部离线读面板；面板快照日是**月度截面**（36 期刚好过 DSR/PBO ≥32 与 ≥2 完整年度门槛，相距 20+ 交易日 → horizon≤20 时 n_eff≈n），与 `--sample-plan`（周网格）互斥。
 - **维度覆盖门槛与披露**：试验矩阵（`trial_matrix` / `random_weight_baseline` / `evaluate_all`）对每个维度算「(日期, 有分股票) 格子里的非空覆盖率」，低于 `min_dim_coverage=0.5`（或零覆盖）的维度直接剔除，剩余维度权重按 `engine.score_pool` 同口径重归一；`dropped_dims / effective_weights / dim_coverage / min_dim_coverage` 在 `evaluate_all(...)["weights"]` 与 CLI `[权重]` 行输出，报告第二、四、五节各插一条「权重口径」注明实际生效维度与权重（当前湖无股息数据 → 股东回报 0% 覆盖被剔除，试验在 3 维上运行）。
 - **单期回放示例（回归核对）**：`PYTHONPATH=src python scripts/replay_pick.py --as-of 2025-01-01 --until 2026-12-31 --top 10,20,30`。取面板里 ≤ `--as-of` 的最近快照（示例为 2024-12-31），用同一 `screen(..., require_trend=True)` 打分，按 `research.replay_performance` 的 T+1 开盘等权买入 → `--until` 收盘卖出，同时给基准（`bench` 表，000300.SH）与候选池/全市场等权对照，写 `out/research/回归示例_<日期>建仓.md`。单期 n=1 只作描述性核对，系统性结论仍看八项检验。
+- **多期分层回放（评分可靠性）**：`PYTHONPATH=src python scripts/replay_horizons.py --horizons 120,250,500 --top 10,30` → `out/research/多期回放_评分可靠性_YYYYMMDD.md`。对面板每个快照日打分，按 T+1 开盘买 → 120/250/500 交易日开盘卖（基准 000300 同区间），逐信号日算 Top10/Top30、候选全体等权、末位 30、得分五分位、rank IC，跨信号日做均值检验并同时给 naive t 与重叠修正 n_eff t。**当前结论（2027-01-02，R-22）**：Top30 相对候选池等权在三个持有期一致为负（−2.7% / −5.8% / −12.7%），五分位不单调、IC≈0，评分排序无可靠证据；候选池（排雷+趋势）相对沪深 300 有正超额但样本短（2 年 n_eff≈1.2）。
 - **依赖边界**：读湖需要 `polars`（`pip install cnequity` 的环境里跑 `panel build`）；主链路保持纯 stdlib，`research --panel` 只在无 polars 时才报错。湖版本变化导致列名不符 → `PanelError` 明确报错，不静默错数。
 - 已知边界：ST 历史状态需湖的 `trading_status` 回填（`cne backfill trading_status`）；面板用当前名，name_contains 排除照常工作。
 
