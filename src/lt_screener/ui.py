@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import html
 import json
+import shutil
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -599,6 +600,12 @@ def generate(
     page = build_html(payload)
     target = Path(out_dir) / OUT_SUBDIR / INDEX_NAME
     target.parent.mkdir(parents=True, exist_ok=True)
+    # 基金看板同步到同目录：顶部「基金看板」页签用相对路径跳转，file:// 与 Pages 均可点开。
+    fund_src = Path(out_dir).resolve().parent / "fund_poc" / "out" / "fund_dashboard.html"
+    if fund_src.is_file():
+        fund_dst = target.parent / "fund_dashboard.html"
+        if not fund_dst.is_file() or fund_dst.stat().st_size != fund_src.stat().st_size:
+            shutil.copy2(fund_src, fund_dst)
     target.write_text(page, encoding="utf-8")
     return target, payload
 
@@ -647,6 +654,8 @@ _TEMPLATE = r"""<!DOCTYPE html>
     cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap;border-radius:8px 8px 0 0}
   .tab:hover{color:var(--ink);background:#eef1f6}
   .tab[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+  /* 跨看板链接：样式与页签一致，但不带 role="tab"，不进入面板切换脚本 */
+  a.tab-link{margin-left:auto;text-decoration:none;color:var(--accent);white-space:nowrap}
   .tab:focus-visible,tbody tr:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .panel[hidden]{display:none}
   .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:14px}
@@ -786,6 +795,7 @@ _TEMPLATE = r"""<!DOCTYPE html>
     <button class="tab" id="tab-paper" role="tab" type="button" data-tab="paper" aria-controls="panel-paper" aria-selected="false" tabindex="-1">模拟账本</button>
     <button class="tab" id="tab-alerts" role="tab" type="button" data-tab="alerts" aria-controls="panel-alerts" aria-selected="false" tabindex="-1">公告风险</button>
     <button class="tab" id="tab-research" role="tab" type="button" data-tab="research" aria-controls="panel-research" aria-selected="false" tabindex="-1">研究检验</button>
+    <a class="tab tab-link" href="fund_dashboard.html" title="基金 PoC 影子组合 v1 基线">基金看板 ↗</a>
   </nav>
 
   <main>

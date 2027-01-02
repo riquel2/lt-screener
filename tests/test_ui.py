@@ -362,6 +362,24 @@ class TestCli(unittest.TestCase):
             self.assertIn("无结果（空状态）", buf.getvalue())
             self.assertIn("无计划（空状态）", buf.getvalue())
 
+    def test_fund_nav_link_and_sibling_sync(self) -> None:
+        """顶部「基金看板」链接存在且不参与 tab 面板脚本；生成时同步基金页到同目录。"""
+        text = ui.build_html({"date": "2026-12-31", "built_at": "2027-01-02", "picked": [], "meta": {}})
+        self.assertIn('<a class="tab tab-link" href="fund_dashboard.html"', text)
+        # 必须是唯一的跨页链接，不能带 role="tab"（否则会被 activate() 当成缺面板的页签）
+        self.assertEqual(text.count('role="tab"'), 5)
+        self.assertNotIn('role="tab" href="fund_dashboard.html"', text)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            _write_result(out)
+            fund = Path(td) / "fund_poc" / "out" / "fund_dashboard.html"
+            fund.parent.mkdir(parents=True)
+            fund.write_text("<h1>fund</h1>", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["ui", "--out", str(out), "--ledger", "", "--rules", str(RULES)])
+            self.assertEqual((out / "ui" / "fund_dashboard.html").read_text(encoding="utf-8"), "<h1>fund</h1>")
+
     def test_cli_ui_bad_date_returns_2(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"

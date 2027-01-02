@@ -125,6 +125,7 @@ td.detail {{ color:var(--mut); font-size:12px; word-break:break-all; }}
 footer {{ margin-top:36px; color:var(--mut); font-size:12px; }}
 @media(max-width:700px) {{ table {{ font-size:12px; }} th,td {{ padding:5px 6px; }} }}
 </style></head><body><div class="wrap">
+<p style="margin:0 0 10px"><a href="index.html" style="color:var(--acc);font-size:13px;text-decoration:none">← 返回股票观察池看板</a></p>
 <h1>基金影子组合 v1 — 首期基线</h1>
 <div class="sub">快照时间 {esc(d['meta']['fetched_at'])} ｜ 信号日 2026-12-31 ｜ 入场 2027-01-02（T+1）｜ 首期换手 None ｜ 离线快照，不自动更新</div>
 
