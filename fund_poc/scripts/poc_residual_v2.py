@@ -22,6 +22,31 @@ from poc_adjusted_nav import build, fetch_all  # noqa: E402
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE.parent / "out"
 
+# 已归档东财单日错报（2027-01-02 人工核查，规则见 README「错报归档」）：
+# 单日 hard_fail、差额 <=2pp、当日无分红/拆分事件 -> 记录在案不修数据、不重复核查。
+# 扩库新增前必须先对照本表，避免同一笔错报被反复当作数据缺口排查。
+KNOWN_VENDOR_ERRORS: dict[str, dict] = {
+    "000031": {"date": "2020-07-29", "max_pp": 1.64,
+               "note": "华夏回报2号：2020-07-29 日增长率 3.2782 vs 复权 4.91，东财单日错报"},
+    "000220": {"date": "2013-11-07", "max_pp": 1.71,
+               "note": "中欧新蓝筹A：2013-11-07 日增长率报 0 vs 复权 -1.71，东财单日错报"},
+}
+
+
+def _is_known_vendor_error(code: str, v2: dict) -> bool:
+    info = KNOWN_VENDOR_ERRORS.get(code)
+    if not info:
+        return False
+    sample = v2.get("mismatch_sample", []) or []
+    hard_fail = v2.get("hard_fail", 0)
+    max_pp = v2.get("max_abs_diff_pp") or 0
+    # 形态校验：错报日仍在失败样本中、总体规模未膨胀（hard_fail<=3, max<=2pp）
+    # 否则视为形态变化 -> 降级 residual_review 重新人工核查
+    if hard_fail > 3 or max_pp > 2.0:
+        return False
+    dates = {str(pd.Timestamp(s["净值日期"]).date()) for s in sample if "净值日期" in s}
+    return info["date"] in dates
+
 
 def main() -> int:
     snap = pd.read_csv(OUT_DIR / "universe_snapshot.csv", dtype={"基金代码": str})
@@ -58,6 +83,11 @@ def main() -> int:
             detail = "合并摘牌基金：合并操作期暂停估值+ETF 日增长率披露大量报 0，V2 不适用"
         elif hard_fail == 0:
             attr = "clean"
+        elif _is_known_vendor_error(code, v2):
+            # 已归档错报：形态未变（单日、<=2pp、日期吻合）-> 不重复核查
+            attr = "known_vendor_error"
+            info = KNOWN_VENDOR_ERRORS[code]
+            detail = f"archived: {info['note']}"
         else:
             attr = "residual_review"
             detail = (f"hard_fail={hard_fail} buildup_exception={buildup} "

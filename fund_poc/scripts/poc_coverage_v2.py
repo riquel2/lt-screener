@@ -41,13 +41,19 @@ def main() -> int:
         lambda r: f"{r[0]}H{1 if r[1]=='2' else 2}", axis=1)
 
     report = []
-    for code in all_h["fund_code"].unique():
+    # 名单来源 = 批量正式名单（净值文件全集），不是 holdings_raw——
+    # 否则零持仓基金（如 ETF 510820，不走 fund_portfolio_hold_em）会被静默漏算
+    universe_codes = {f.stem.replace("adj_nav_", "") for f in OUT_DIR.glob("adj_nav_*.csv")}
+    raw_codes = set(all_h["fund_code"].unique())
+    for code in sorted(universe_codes | raw_codes):
         sub = st[st["fund_code"] == code].sort_values("year_half")
         name = name_map.get(code, "")
-        if sub.empty:
+        if code not in raw_codes or sub.empty:
             report.append({"fund_code": code, "name": name, "full_periods": 0,
                            "truncated_periods": 0, "coverage_rate": None,
-                           "max_consecutive_missing": None, "alert": "NO_DATA"})
+                           "max_consecutive_missing": None,
+                           "alert": "NO_HOLDINGS_DATA",
+                           "no_holdings_reason": "ETF/无持仓接口数据（静默漏算防线）"})
             continue
         full_periods = int((~sub["truncated"]).sum())
         expected = len(sub)
@@ -60,21 +66,35 @@ def main() -> int:
         report.append({"fund_code": code, "name": name, "full_periods": full_periods,
                        "truncated_periods": int(sub["truncated"].sum()),
                        "coverage_rate": round(coverage, 3),
-                       "max_consecutive_missing": max_run, "alert": alert})
+                       "max_consecutive_missing": max_run, "alert": alert,
+                       "no_holdings_reason": ""})
 
     rep = pd.DataFrame(report)
+    # 预注册口径分流（README「coverage_rate=0 分流口径」）—— 桶持久化进 CSV
+    def bucket(r) -> str:
+        if r["alert"] == "NO_HOLDINGS_DATA":
+            return "excluded_no_holdings"
+        c = r["coverage_rate"]
+        if c is None or pd.isna(c) or c == 0:
+            return "excluded_concentration"
+        if c < 0.5:
+            return "downweight"
+        return "shadow_pool"
+    rep["bucket"] = rep.apply(bucket, axis=1)
     rep.to_csv(OUT_DIR / "full_holdings_coverage_v2.csv", index=False, encoding="utf-8-sig")
 
-    # 预注册口径分流（README「coverage_rate=0 分流口径」）
-    zero = rep[rep["coverage_rate"] == 0]
-    low = rep[(rep["coverage_rate"] > 0) & (rep["coverage_rate"] < 0.5)]
-    high = rep[rep["coverage_rate"] >= 0.5]
-    nodata = rep[rep["alert"] == "NO_DATA"]
+    zero = rep[rep["bucket"] == "excluded_concentration"]
+    low = rep[rep["bucket"] == "downweight"]
+    high = rep[rep["bucket"] == "shadow_pool"]
+    nodata = rep[rep["bucket"] == "excluded_no_holdings"]
     drought = int((rep["alert"] == "FULL_PERIOD_DROUGHT").sum())
-    print(f"覆盖 50 只 | 断粮预警 {drought} 只")
+    n = len(rep)
+    print(f"覆盖 {n} 只（对账：应等于批量正式名单数） | 断粮预警 {drought} 只")
     print(f"预注册分流: coverage>=0.5 进影子池 {len(high)} 只 | "
           f"0<cov<0.5 降权 {len(low)} 只 | cov=0 剔除集中度池 {len(zero)} 只 | "
-          f"无持仓数据 {len(nodata)} 只")
+          f"无持仓数据剔除 {len(nodata)} 只 | 合计 {len(high)+len(low)+len(zero)+len(nodata)}")
+    if n != 50:
+        print(f"!! 对账失败: {n} != 50")
     print("\ncov=0 名单:")
     print(zero[["fund_code", "name", "truncated_periods", "max_consecutive_missing"]].to_string(index=False))
     if not nodata.empty:

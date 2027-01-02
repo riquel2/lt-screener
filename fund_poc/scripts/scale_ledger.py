@@ -29,9 +29,12 @@ REGISTRY_PATH = Path(__file__).resolve().parent.parent / "lifecycle_registry.jso
 
 
 def ledger_funds() -> dict[str, str]:
-    """台账覆盖：探查脚本 10 只 ∪ 生命周期登记表全部样本（清盘基金规模仍可达，首盘已实证）。"""
+    """台账覆盖：批量正式名单（净值文件全集=50 只）∪ 生命周期登记表。
+    前瞻累积台账必须与影子组合候选池同步扩，否则池内基金无规模观测。"""
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     funds = dict(FUNDS)
+    for f in OUT_DIR.glob("adj_nav_*.csv"):
+        funds.setdefault(f.stem.replace("adj_nav_", ""), "")
     for e in registry.get("entries", []):
         funds.setdefault(e["code"], e.get("name", ""))
     return funds
