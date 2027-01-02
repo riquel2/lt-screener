@@ -15,7 +15,10 @@
 - pe_ttm / pb / total_mv 用 valuation_metrics（逐日 PIT），亏损公司 0 值按缺失
   处理（湖的 value_rules 把 0 当占位）；
 - 财务指标按 financial_statement_items 的 **announce_date（首次披露日）** PIT 对齐：
-  快照日 d 只能看到 announce_date ≤ d 的最新报告期；
+  快照日 d 只能看到 announce_date ≤ d 的最新报告期；财务事件按 announce 升序扫描
+  （公告日与报告期不单调时不得提前截断，见 _preload_financials）；
+- 行业按 industry_members 的 **as_of_date 截面快照** PIT 对齐：每个 as_of 是一期完整
+  成分截面，快照日 d 取 as_of_date ≤ d 的最近一期（不依赖 parquet 行序、不留退群股）；
 - close_to_ma250 = 当日价格 / 其 250 日均线（含当日；分子分母同一复权口径序列，
   比值与复权方向无关）；不足 250 个交易日（次新）→ None，走 trend 缺失分支；
 - dividend_yield：湖无逐日 dps → 置 None；engine 的因子数据质量守卫（B2）会
@@ -190,15 +193,26 @@ def _lake_parquet_glob(lake_root: str | Path, dataset: str) -> str:
     return str(base / "**" / "*.parquet")
 
 
-def _read_lake(lake_root: str | Path, dataset: str, columns: Sequence[str] | None = None) -> Any:
-    """读湖数据集 parquet → polars DataFrame（只取所需列，缺列报错）。"""
+def _read_lake(
+    lake_root: str | Path,
+    dataset: str,
+    columns: Sequence[str] | None = None,
+    *,
+    optional: Sequence[str] = (),
+) -> Any:
+    """读湖数据集 parquet → polars DataFrame（只取所需列，缺列报错）。
+
+    columns 是硬性契约列（缺 → PanelError，湖版本变化不静默）；
+    optional 是可选列（有就读、没有就不读），用于「湖未来可能补上」的字段。
+    """
     pl = _require_polars()
     df = pl.read_parquet(_lake_parquet_glob(lake_root, dataset))
     if columns:
         missing = [c for c in columns if c not in df.columns]
         if missing:
             raise PanelError(f"panel: {dataset} 缺少预期的列 {missing}（湖版本变化？需同步面板映射）")
-        df = df.select(list(columns))
+        keep = list(columns) + [c for c in optional if c in df.columns]
+        df = df.select(keep)
     return df
 
 
@@ -361,15 +375,17 @@ def _zero_to_none(v: Any) -> float | None:
 def _preload_valuation(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[str, dict[str, float | None]]]:
     """valuation_metrics → {date: {symbol: {pe_ttm, pb, total_mv, turnover_rate}}}。
 
-    湖无 turnover_rate 列 → 面板恒 None（显式 gap，不静默）。
+    湖 2027-01 无 turnover_rate 列 → 面板恒 None 并记 gap；若未来湖补上该列，
+    `optional` 会把它读进来、不再误报 gap（按实测列决定，不写死）。
     """
     pl = _require_polars()
     try:
-        df = _read_lake(lake_root, "valuation_metrics", LAKE_VALUATION_COLS)
+        df = _read_lake(lake_root, "valuation_metrics", LAKE_VALUATION_COLS, optional=("turnover_rate",))
     except PanelError as exc:
         gaps.append(f"valuation_metrics: {exc}")
         return {}
-    gaps.append("turnover_rate: 湖 valuation_metrics 无该列 → 面板恒 None（因子守卫处理）")
+    if "turnover_rate" not in df.columns:
+        gaps.append("turnover_rate: 湖 valuation_metrics 无该列 → 面板恒 None（因子守卫处理）")
     idx: dict[str, dict[str, dict[str, float | None]]] = {}
     for r in df.iter_rows(named=True):
         d = str(r["trade_date"])
@@ -388,9 +404,15 @@ def _preload_financials(
 ) -> dict[str, dict[str, dict[str, float | None]]]:
     """financial_statement_items → {快照日: {symbol: {指标: 值}}}（announce_date PIT）。
 
-    对齐规则：快照日 d 取该股 announce_date ≤ d 中 report_date 最新的一条
+    对齐规则：快照日 d 取该股 announce_date ≤ d 中 report_period 最新的一条
     报告期（同报告期多版本时取 announce_date 最新——重述以最新口径为准）。
     只对快照日求值（面板索引不需要逐日）。
+
+    扫描顺序：facts 必须按 (symbol, announce_date, report_period) 升序——
+    循环里的 `break` 只在 announce 升序时成立。湖的真实数据里 announce 与
+    report_period 并不单调（同一股票更早的报告期可能更晚才公告，2027-01 实测
+    5,603 只中 5,576 只非单调）；若按 report 排序，遇到晚公告的旧报告期就
+    `break`，会漏掉已经公告的更新报告期（审查实测 2.55% 的 快照×股票 取到旧口径）。
     """
     pl = _require_polars()
     try:
@@ -401,6 +423,24 @@ def _preload_financials(
     if "announce_date" not in df.columns:
         gaps.append(f"financial_statement_items: 无 announce_date 列（实际 {list(df.columns)}），财务因子置 None")
         return {}
+    # 只取 indicator 表：湖 2027-01 实测 4 个目标指标全部来自 statement_type='indicator'；
+    # 限定它防止未来 balance/income 出现同名 item（如 gross_margin）串入。
+    if "statement_type" in df.columns:
+        n_before = df.height
+        df = df.filter(pl.col("statement_type") == "indicator")
+        if df.height == 0 and n_before > 0:
+            gaps.append("financial_statement_items: statement_type 无 'indicator' 行 → 财务因子置 None")
+            return {}
+    # 合并报表口径：湖 2027-01 实测 consolidation 全 null（该过滤曾经是 no-op 且注释与实测
+    # 不符）。只有当湖确实出现非合并口径值时才过滤，并把剔除条数记 gap（不静默丢行）。
+    if "consolidation" in df.columns and df["consolidation"].drop_nulls().len() > 0:
+        non_cons = pl.col("consolidation").is_not_null() & (pl.col("consolidation") != "consolidated")
+        n_drop = df.filter(non_cons).height
+        if n_drop:
+            gaps.append(
+                f"financial_statement_items: 剔除非 consolidated 口径 {n_drop} 行（只保留合并报表/未标注）"
+            )
+            df = df.filter(~non_cons)
     mapper, item_col, value_col = _fin_item_mapper(df)
     if not mapper:
         gaps.append(f"financial_statement_items: 未识别到 {FIN_METRICS} 对应的 item，财务因子置 None")
@@ -412,13 +452,11 @@ def _preload_financials(
             + ",".join(missing_items)
             + " → 置 None（2027-01 实测 indicator 只有 roe/gross_margin/revenue_yoy/net_profit_yoy）"
         )
-    # 只保留合并报表口径（湖 consolidation ∈ {consolidated, None}），减少重复行。
-    if "consolidation" in df.columns:
-        df = df.filter(pl.col("consolidation").is_null() | (pl.col("consolidation") == "consolidated"))
     if item_col:
         df = df.filter(pl.col(item_col).is_in(list(mapper.values())))
-    facts = _normalize_financials(df, mapper, item_col, value_col)
-    facts.sort(key=lambda t: (t[0], t[2], t[1]))  # symbol → report_date → announce_date
+    facts = _normalize_financials(df, mapper, item_col, value_col, gaps)
+    # symbol → announce_date → report_period：break 依赖 announce 升序（见 docstring）
+    facts.sort(key=lambda t: (t[0], t[1], t[2]))
     per_symbol: dict[str, list[tuple[str, str, dict[str, float | None]]]] = {}
     for sym, announce, report, vals in facts:
         per_symbol.setdefault(sym, []).append((announce, report, vals))
@@ -429,7 +467,7 @@ def _preload_financials(
             best_report: str | None = None
             best_announce: str | None = None
             best_vals: dict[str, float | None] | None = None
-            for a, rep, vals in evs:  # evs 已按 (announce, report) 升序
+            for a, rep, vals in evs:  # evs 已按 (announce, report) 升序 → 遇到未公告即可 break
                 if a > d:
                     break
                 if best_report is None or (rep, a) >= (best_report, best_announce or ""):
@@ -471,28 +509,54 @@ def _fin_item_mapper(df: Any) -> tuple[dict[str, str], str, str]:
     return {}, "", ""
 
 
-def _normalize_financials(df: Any, mapper: Mapping[str, str], item_col: str = "", value_col: str = "") -> list[tuple[str, str, str, dict[str, float | None]]]:
+def _normalize_financials(
+    df: Any,
+    mapper: Mapping[str, str],
+    item_col: str = "",
+    value_col: str = "",
+    gaps: list[str] | None = None,
+) -> list[tuple[str, str, str, dict[str, float | None]]]:
     """财务表 → [(symbol, announce_date, report_date, {指标: 值})]。
 
     宽格式（每指标一列）一行即一个 fact；长格式（item/value）同
-    (symbol, announce, report) 的多行聚合成一个 fact。同 fact 重复行（湖的
-    重叠回补产生同 revision 冗余行）首次写入为准，不覆盖。
+    (symbol, announce, report) 的多行聚合成一个 fact。
+
+    去重语义：湖的重叠回补会产出同 (symbol, announce, report, 指标) 的冗余行。
+    这里不做「首次写入为准」（那取决于 parquet 扫描行序，湖重排/compact 后
+    不可复现）：收集该键下所有取值——取值唯一（2027-01 实测目标指标全部如此）
+    时等价于一行；出现多值冲突时计入 gap，并按数值排序确定性地取较大值
+    （不静默、不依赖行序）。
     """
     cols = set(df.columns)
     report_col = next((c for c in ("report_date", "report_period", "period", "end_date") if c in cols), None)
     if item_col and value_col:
-        agg: dict[tuple[str, str, str], dict[str, float | None]] = {}
+        raw: dict[tuple[str, str, str], dict[str, set[float | None]]] = {}
         for r in df.iter_rows(named=True):
             item = str(r.get(item_col))
             m = next((k for k, col in mapper.items() if col == item), None)
             if m is None:
                 continue
-            key = (str(r.get("symbol")), str(r.get("announce_date")), str(r.get(report_col) if report_col else r.get("announce_date")))
-            vals = agg.setdefault(key, {})
-            if m not in vals or vals[m] is None:  # 首次为准（同值冗余行无害）
-                vals[m] = _f(r.get(value_col))
-        return [(s, a, rep, vals) for (s, a, rep), vals in agg.items()]
-    out: list[tuple[str, str, str, dict[str, float | None]]] = []
+            rep = str(r.get(report_col) if report_col else r.get("announce_date"))
+            key = (str(r.get("symbol")), str(r.get("announce_date")), rep)
+            raw.setdefault(key, {}).setdefault(m, set()).add(_f(r.get(value_col)))
+        conflicts = 0
+        out: list[tuple[str, str, str, dict[str, float | None]]] = []
+        for (s, a, rep), per_metric in raw.items():
+            vals: dict[str, float | None] = {}
+            for m, vs in per_metric.items():
+                if len(vs) > 1:
+                    conflicts += 1
+                    nums = [v for v in vs if v is not None]
+                    vals[m] = max(nums) if nums else None
+                else:
+                    vals[m] = next(iter(vs))
+            out.append((s, a, rep, vals))
+        if conflicts and gaps is not None:
+            gaps.append(
+                f"financial_statement_items: 同 (symbol, announce, report) 指标值冲突 {conflicts} 组 → 按数值确定性取较大值"
+            )
+        return out
+    out = []
     for r in df.iter_rows(named=True):
         vals = {m: _f(r.get(col)) for m, col in mapper.items()}
         out.append(
@@ -507,11 +571,18 @@ def _normalize_financials(df: Any, mapper: Mapping[str, str], item_col: str = ""
 
 
 def _preload_industry(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[str, str]]:
-    """industry_members → {date: {symbol: industry}}（按 as_of_date 的月度 PIT 索引）。
+    """industry_members → {as_of_date: {symbol: industry}}（逐期截面快照）。
 
-    湖 2027-01 实测：classification_system 全为 'sw'，*name 列全为 null，只有代码。
-    分组粒度选 **SW 二级码（l2_code）**——industry_name 是三级码（组太小，百分位
-    退化为噪声），一级码太粗；与主链路的腾讯行业粒度相近。无法给中文名，记 gap。
+    湖 2027-01 实测：industry_members 是按 as_of_date 的月度完整截面（84 期、每期
+    3.7k~5.6k 只、无 exit_date 列、(symbol, as_of_date) 无重复），
+    classification_system 全为 'sw'，*name 列全 null，只有代码。分组粒度选
+    **SW 二级码（l2_code）**——industry_name 是三级码（组太小，百分位退化为噪声），
+    一级码太粗；与主链路的腾讯行业粒度相近。无法给中文名，记 gap。
+
+    索引直接按 as_of_date 落独立截面（同 as_of 内去重）；`_industry_at` 取
+    「as_of_date ≤ d 的最近一期」。不再把 as_of 当区间入场日逐期累积——旧写法依赖
+    parquet 行序碰巧升序才正确（重排/compact 后静默错位），且没有 exit 列时
+    退群股票会永远留在映射里。
     """
     pl = _require_polars()
     try:
@@ -519,37 +590,39 @@ def _preload_industry(lake_root: str | Path, gaps: list[str]) -> dict[str, dict[
     except PanelError as exc:
         gaps.append(f"industry_members: {exc}")
         return {}
+    if "classification_system" in df.columns:
+        n_before = df.height
+        df = df.filter(pl.col("classification_system") == "sw")
+        if df.height == 0 and n_before > 0:
+            gaps.append("industry_members: 无 classification_system='sw' 行 → 行业置 None")
+            return {}
     sym_col = next((c for c in ("symbol", "code", "sec_code") if c in df.columns), None)
     ind_col = next(
-        (c for c in ("industry", "l2_code", "industry_name", "name") if c in df.columns), None
+        (c for c in ("l2_code", "industry", "industry_name", "name") if c in df.columns), None
     )
     if sym_col is None or ind_col is None:
         gaps.append(f"industry_members: 未识别 symbol/industry 列（实际 {list(df.columns)}），行业置 None")
         return {}
+    date_col = next(
+        (c for c in ("as_of_date", "entry_date", "in_date", "start_date", "effective_date") if c in df.columns),
+        None,
+    )
+    if date_col is None:
+        gaps.append(f"industry_members: 未识别快照日期列（实际 {list(df.columns)}），行业置 None")
+        return {}
     # 湖只有代码没有行业名（l1/l2/l3_name 全 null）→ 面板 industry 是 SW 二级码。
     gaps.append(
-        "industry: 湖行业名全 null → 面板 industry 为 SW 二级码（l2_code），按 as_of_date PIT"
+        "industry: 湖行业名全 null → 面板 industry 为 SW 二级码（l2_code），按 as_of_date 取最近一期截面"
     )
-    date_col = next((c for c in ("as_of_date", "entry_date", "in_date", "start_date", "effective_date") if c in df.columns), None)
     exit_col = next((c for c in ("exit_date", "out_date", "end_date") if c in df.columns), None)
-    members: list[tuple[str, str, str | None, str | None]] = []
-    for r in df.iter_rows(named=True):
-        members.append(
-            (
-                str(r[sym_col]),
-                str(r[ind_col]),
-                None if date_col is None or r[date_col] is None else str(r[date_col]),
-                None if exit_col is None or r[exit_col] is None else str(r[exit_col]),
-            )
-        )
-    dates = sorted({e for _, _, e, _ in members if e} | {x for _, _, _, x in members if x})
     idx: dict[str, dict[str, str]] = {}
-    for d in dates:
-        cur: dict[str, str] = {}
-        for sym, ind, e, x in members:
-            if (e is None or e <= d) and (x is None or x > d):
-                cur[sym] = ind
-        idx[d] = cur
+    for r in df.iter_rows(named=True):
+        d = r[date_col]
+        if d is None:
+            continue
+        if exit_col is not None and r[exit_col] is not None and str(r[exit_col]) <= str(d):
+            continue
+        idx.setdefault(str(d), {})[str(r[sym_col])] = str(r[ind_col])
     return idx
 
 
@@ -628,7 +701,7 @@ def _assemble_day(
 
 
 def _industry_at(ind_idx: Mapping[str, Mapping[str, str]], d: str) -> Mapping[str, str]:
-    """取快照日 d 的行业映射：取「状态变更日 ≤ d 的最近一条」。"""
+    """取快照日 d 的行业映射：as_of_date ≤ d 的最近一期截面快照（精确命中直接返回）。"""
     if d in ind_idx:
         return ind_idx[d]
     best: Mapping[str, str] | None = None
@@ -658,7 +731,8 @@ def _ma250_ratio(code_daily: Any, code_adj: Any | None, adj_col: str, d: str) ->
     dates = [str(x) for x in window["trade_date"].to_list()]
     f_by_date: dict[str, float] = {}
     if code_adj is not None:
-        fdf = code_adj.filter(pl.col("trade_date").is_in(window["trade_date"]))
+        # semi join 取窗口内的因子行（避免 Series.is_in 的 dtype 歧义/弃用告警）
+        fdf = code_adj.join(window.select("trade_date"), on="trade_date", how="semi")
         f_by_date = {str(r["trade_date"]): _f(r[adj_col]) or 0.0 for r in fdf.iter_rows(named=True)}
     vals: list[float] = []
     for dt, r in zip(dates, window.iter_rows(named=True)):

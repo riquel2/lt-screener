@@ -69,6 +69,8 @@ python -m lt_screener calendar             # 查看今天是否交易日 + 接�
 
 # 单测
 python -m unittest discover -s tests
+# 带 polars 的完整单测（含 panel 读湖/建面板）：把 cnequity 环境的 site-packages 挂到 PYTHONPATH
+PYTHONPATH="src;../.cne-venv/Lib/site-packages" python -m pytest tests/ -q
 ```
 
 Windows 下若提示找不到模块，先在项目根设置 `PYTHONPATH=src`，或 `pip install -e .`。
@@ -108,7 +110,8 @@ lt-screener/
 │   ├── workflows/weekly.yml   # 周跑：workflow_dispatch（preview/notify 输入）+ schedule 兜底
 │   └── scripts/check_state.py # CI 状态断言：报告存在、观察池非空、快照库行数 ≥ 门槛
 ├── ops/                       # cron_dispatch.mjs + wrangler.toml（Cloudflare Worker 准点触发 workflow_dispatch）
-├── tests/                     # 272+ 个 unittest（panel 读湖测试在无 polars 环境自动跳过）
+├── scripts/check_panel_sample.py  # 面板抽样核对（按快照日出数，默认可传 YYYY-MM-DD）
+├── tests/                     # 280 个 unittest（panel 读湖测试在无 polars 环境自动跳过；带 polars 全量 290 条）
 ├── data/                      # screener.db、paper.db（运行时生成，不进 git，CI 用 actions/cache）
 └── out/                       # 报告输出
 ```
@@ -203,11 +206,13 @@ lt-screener/
 
 - `python -m lt_screener panel build --lake-root <cnequity data_root>` → `data/history_panel.sqlite`：
   - `snapshot` 表与每日快照库**完全同构**（含窗口内退市股——防幸存者偏差；CNEquity 自动恢复退市股日线），`screen()` 看到的行与主链路一模一样，规则单一路径不受破坏；
-  - 财务指标按 **announce_date（首次披露日）PIT 对齐**：快照日 d 只能看到 d 之前已披露的最新报告期；估值（pe_ttm/pb/total_mv）用湖的逐日 valuation_metrics，亏损公司 0 占位转 None；
+  - 财务指标按 **announce_date（首次披露日）PIT 对齐并按 announce_date 排序**（公告日与报告期非单调，只有按公告日排序后「遇到未公告即停」才成立）：快照日 d 只能看到 d 之前已披露的最新报告期；限定 `statement_type='indicator'`，`consolidation` 仅在确有非空值时按合并口径过滤；同一 (股票, 公告日, 报告期, 指标) 多值冲突时取最大值并记 gap（确定性，不依赖 parquet 行序）；估值（pe_ttm/pb/total_mv）用湖的逐日 valuation_metrics，亏损公司 0 占位转 None；
+  - 行业按湖的 `industry_members` **as_of_date 截面快照直取**（`classification_system='sw'`、二级码，取 ≤ 快照日的最近一期，不依赖 parquet 行序，退群股之后自然为 None）；
   - `close_to_ma250` 从湖内日线 + 复权因子现算（分子分母同一复权序列，比值与复权方向无关）；不足 250 个交易日 → None（次新走 trend 缺失分支）；
   - `bar`/`bench` 存价格序列，`research.forward_excess` 直接消费——历史前向超额**不联网**；
   - 湖没有的数据（如逐日股息率）置 None 并写进 `panel_meta` 的 gap 清单，交给因子数据质量守卫（B2）显式处理，不静默造数。
 - `python -m lt_screener research --panel data/history_panel.sqlite`：快照与前向超额全部离线读面板；面板快照日是**月度截面**（36 期刚好过 DSR/PBO ≥32 与 ≥2 完整年度门槛，相距 20+ 交易日 → horizon≤20 时 n_eff≈n），与 `--sample-plan`（周网格）互斥。
+- **维度覆盖门槛与披露**：试验矩阵（`trial_matrix` / `random_weight_baseline` / `evaluate_all`）对每个维度算「(日期, 有分股票) 格子里的非空覆盖率」，低于 `min_dim_coverage=0.5`（或零覆盖）的维度直接剔除，剩余维度权重按 `engine.score_pool` 同口径重归一；`dropped_dims / effective_weights / dim_coverage / min_dim_coverage` 在 `evaluate_all(...)["weights"]` 与 CLI `[权重]` 行输出，报告第二、四、五节各插一条「权重口径」注明实际生效维度与权重（当前湖无股息数据 → 股东回报 0% 覆盖被剔除，试验在 3 维上运行）。
 - **依赖边界**：读湖需要 `polars`（`pip install cnequity` 的环境里跑 `panel build`）；主链路保持纯 stdlib，`research --panel` 只在无 polars 时才报错。湖版本变化导致列名不符 → `PanelError` 明确报错，不静默错数。
 - 已知边界：ST 历史状态需湖的 `trading_status` 回填（`cne backfill trading_status`）；面板用当前名，name_contains 排除照常工作。
 

@@ -1,10 +1,17 @@
-"""面板质量抽样检查（一次性验证脚本，不属于主链路）。"""
+"""面板质量抽样检查（一次性验证脚本，不属于主链路）。
+
+用法（仓库根）：python scripts/check_panel_sample.py [快照日 YYYY-MM-DD]
+面板库路径按脚本位置解析（<repo>/data/history_panel.sqlite），不依赖 cwd。
+"""
 import json
 import sqlite3
+import sys
+from pathlib import Path
 
-conn = sqlite3.connect("data/history_panel.sqlite")
+DB = Path(__file__).resolve().parents[1] / "data" / "history_panel.sqlite"
+conn = sqlite3.connect(str(DB))
 conn.row_factory = sqlite3.Row
-d = "2025-12-31"
+d = sys.argv[1] if len(sys.argv) > 1 else "2025-12-31"
 print(f"== 快照 {d} 抽样 ==")
 for code in ("600519.SH", "000001.SZ", "300750.SZ"):
     r = conn.execute(

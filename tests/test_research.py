@@ -664,5 +664,106 @@ class TestSubperiodAndTrainHold(unittest.TestCase):
         self.assertIn("## 七、调仓相位敏感性", md)
 
 
+class TestDroppedDimDisclosure(unittest.TestCase):
+    """审查意见 3/4：维度覆盖门槛、返回契约键集一致、dropped_dims/生效权重透传与报告披露。"""
+
+    W = {"quality": 30, "growth": 25, "valuation": 30, "shareholder": 15}
+    LABELS = {"quality": "质量/护城河", "growth": "成长性", "valuation": "估值水位", "shareholder": "股东回报"}
+
+    @staticmethod
+    def _panel(n_days: int = 24, seed: int = 4):
+        scores, dims, fwd = _make_panel(n_days=n_days, n_codes=20, seed=seed)
+        for d in dims:
+            for c in dims[d]:
+                dims[d][c]["shareholder"] = None  # 湖无股息数据 → 股东回报零覆盖
+        return scores, dims, fwd
+
+    def test_zero_coverage_dropped_and_reweighted(self) -> None:
+        _, dims, fwd = self._panel(n_days=10)
+        tm = research.trial_matrix(dims, fwd[20], self.W, top_n=5, n_samples=4, seed=1, min_days=5)
+        self.assertTrue(tm["gate_ok"])
+        self.assertEqual(tm["dropped_dims"], ["shareholder"])
+        self.assertEqual(set(tm["effective_weights"]), {"quality", "growth", "valuation"})
+        self.assertAlmostEqual(tm["effective_weights"]["quality"], 30 / 85, places=9)
+        self.assertAlmostEqual(tm["effective_weights"]["growth"], 25 / 85, places=9)
+        self.assertAlmostEqual(sum(tm["effective_weights"].values()), 1.0, places=9)
+        self.assertEqual(tm["dim_coverage"]["shareholder"], 0.0)
+        self.assertAlmostEqual(tm["dim_coverage"]["quality"], 1.0, places=3)
+        # 当前方案在生效维度上重归一（与 engine.score_pool 同口径）
+        self.assertAlmostEqual(sum(tm["trials"][0]["weights"].values()), 1.0, places=9)
+
+    def test_thin_coverage_gate_and_consistent_keys(self) -> None:
+        _, dims, fwd = self._panel(n_days=10)
+        # growth 仅前 2 天、每天 10/20 只有值 → 覆盖率 10%（旧 cov>0 判可用，现应剔除）
+        for i, d in enumerate(sorted(dims)):
+            for j, c in enumerate(sorted(dims[d])):
+                if i >= 2 or j >= 10:
+                    dims[d][c]["growth"] = None
+        tm = research.trial_matrix(dims, fwd[20], self.W, top_n=5, n_samples=3, seed=1, min_days=5)
+        self.assertTrue(tm["gate_ok"])
+        self.assertEqual(set(tm["dropped_dims"]), {"shareholder", "growth"})
+        self.assertAlmostEqual(tm["dim_coverage"]["growth"], 0.10, places=2)
+        self.assertEqual(set(tm["effective_weights"]), {"quality", "valuation"})
+        ok_keys = set(tm)
+        # 门槛可调：调到 0.05 后 growth 不再被剔除；但薄覆盖会隐性缩池——只有前 2 天
+        # 有票全维非空 → 有效截面 2 < 门槛 5，反而整份矩阵拒绝出数（覆盖门槛要挡的正是这个）
+        tm_low = research.trial_matrix(
+            dims, fwd[20], self.W, top_n=5, n_samples=3, seed=1, min_days=5, min_dim_coverage=0.05
+        )
+        self.assertFalse(tm_low["gate_ok"])
+        self.assertNotIn("growth", tm_low["dropped_dims"])
+        self.assertIn("有效截面", tm_low["refusal"])
+        # 返回契约：早退/拒绝路径与成功路径键集一致（旧实现早退分支缺 dropped_dims → KeyError）
+        tm_days = research.trial_matrix(dims, fwd[20], self.W, top_n=5, n_samples=3, seed=1, min_days=999)
+        self.assertFalse(tm_days["gate_ok"])
+        self.assertEqual(set(tm_days), ok_keys)
+        self.assertEqual(set(tm_days["dropped_dims"]), {"shareholder", "growth"})
+        tm_none = research.trial_matrix(
+            dims, fwd[20], self.W, top_n=5, n_samples=3, seed=1, min_days=5, min_dim_coverage=2.0
+        )
+        self.assertFalse(tm_none["gate_ok"])
+        self.assertEqual(set(tm_none), ok_keys)
+        self.assertIn("覆盖率门槛", tm_none["refusal"])
+        self.assertEqual(set(tm_none["dropped_dims"]), set(self.W))
+        # 基线包装层同样透出（拒绝路径也不丢键）
+        rw = research.random_weight_baseline(dims, fwd[20], self.W, top_n=5, n_samples=3, seed=1, min_days=999)
+        self.assertFalse(rw["gate_ok"])
+        self.assertEqual(set(rw["dropped_dims"]), {"shareholder", "growth"})
+        self.assertEqual(set(rw["effective_weights"]), {"quality", "valuation"})
+
+    def test_evaluate_all_exposes_weights_and_report_discloses(self) -> None:
+        scores, dims, fwd = self._panel(n_days=24)
+        payload = research.evaluate_all(
+            scores, dims, {20: fwd[20]}, current_weights=self.W, labels=self.LABELS,
+            horizons=[20], min_days=10, min_names=5, top_n=5, n_samples=5, seed=1,
+            min_years=3, period=5, holding=20, min_periods=1,
+        )
+        wts = payload["weights"]
+        self.assertEqual(wts["dropped_dims"], ["shareholder"])
+        self.assertAlmostEqual(wts["effective_weights"]["quality"], 30 / 85, places=9)
+        self.assertEqual(wts["current"]["shareholder"], 15.0)
+        self.assertEqual(payload["random_weights"]["dropped_dims"], ["shareholder"])
+        self.assertAlmostEqual(payload["random_weights"]["effective_weights"]["quality"], 30 / 85, places=9)
+        md = research.render_research_report({**payload, "as_of": "2026-01-24", "generated_at": "t"})
+        self.assertIn("随机参数基线（3 维权重随机采样）", md)
+        self.assertIn("权重口径", md)
+        self.assertIn("股东回报（覆盖率 0.0%）", md)
+        self.assertIn("质量/护城河 0.353", md)
+        # 第二、四、五节各披露一次
+        self.assertEqual(md.count("> 权重口径："), 3)
+        self.assertNotIn("四维权重随机采样", md)
+        # 无维度被剔除时不出现口径注记（正常报告不被打扰）
+        scores2, dims2, fwd2 = _make_panel(n_days=24, n_codes=40, seed=13)
+        payload2 = research.evaluate_all(
+            scores2, dims2, {20: fwd2[20]}, current_weights=self.W, labels=self.LABELS,
+            horizons=[20], min_days=10, min_names=10, top_n=10, n_samples=8, seed=42,
+            min_years=3, period=5, holding=20, min_periods=1,
+        )
+        self.assertEqual(payload2["weights"]["dropped_dims"], [])
+        md2 = research.render_research_report({**payload2, "as_of": "2026-01-24", "generated_at": "t"})
+        self.assertNotIn("权重口径", md2)
+        self.assertIn("随机参数基线（4 维权重随机采样）", md2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

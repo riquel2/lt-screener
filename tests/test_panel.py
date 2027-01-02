@@ -2,7 +2,14 @@
 
 - 纯 stdlib 部分（面板库读写/快照日选择）任何环境都跑；
 - build（读湖）需要 polars：importorskip——CI 主链路无该依赖时跳过，
-  本地 cnequity 环境（.cne-venv）跑全量。
+  本地用 default python + cne-venv 的 site-packages 跑全量：
+  `PYTHONPATH="src;../.cne-venv/Lib/site-packages" python -m pytest tests/test_panel.py -q`
+  （两支 Python 均为 3.13，ABI 一致；cne-venv 自身没装 pytest）。
+
+合成湖 schema 对齐 2027-01 实测的 CNEquity 湖：
+- financial_statement_items 为长表（statement_type/item_code/item_value/announce_date/
+  consolidation/vintage_kind），目标指标全在 statement_type='indicator' 下；
+- industry_members 为 as_of_date 月度完整截面（classification_system/l2_code，无 exit 列）。
 """
 
 from __future__ import annotations
@@ -78,7 +85,7 @@ class _TempRootCase(unittest.TestCase):
 
 
 class TestBuildFromSyntheticLake(_TempRootCase):
-    """合成湖端到端：schema 校验 / PIT 对齐 / bar 写入 / screen 可跑。"""
+    """合成湖端到端：schema 校验 / 财务 PIT / 行业快照 PIT / bar 写入 / screen 可跑。"""
 
     # 读湖依赖 polars（cnequity 环境）；CI 主链路纯 stdlib 时整类跳过
     _HAS_POLARS = True
@@ -87,34 +94,41 @@ class TestBuildFromSyntheticLake(_TempRootCase):
     except ImportError:
         _HAS_POLARS = False
 
-    @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
-    def _write_lake(self, root):
-        """构造 3 个月 × 3 只股的最小湖（财务/估值/行业/指数齐备）。"""
-        import polars as pl
-
-        main = root / "lake" / "data" / "main"
-        # instruments：含一只 2024-04 退市的股（面板仍应包含其历史）
-        inst = pl.DataFrame(
-            {
-                "symbol": ["AAA.SZ", "BBB.SH", "DEL.SZ"],
-                "name": ["甲公司", "乙公司", "退市公司"],
-                "exchange": ["SZ", "SH", "SZ"],
-                "asset_type": ["stock", "stock", "stock"],
-                "list_date": ["2018-01-01", "2018-01-01", "2015-01-01"],
-                "delist_date": [None, None, "2024-04-10"],
-            }
-        )
-        # daily_bars：330 个工作日（≥250 使 MA250 可算），价格递增；DEL 尾部停发（退市）
+    @staticmethod
+    def _weekdays(n: int = 330) -> list[str]:
         from datetime import date, timedelta
 
-        days = []
+        days: list[str] = []
         d = date(2023, 10, 2)
-        while len(days) < 330:
+        while len(days) < n:
             if d.weekday() < 5:
                 days.append(d.isoformat())
             d += timedelta(days=1)  # 日历日单调推进，周末跳过但不重算
+        return days
+
+    @classmethod
+    def _write_lake(cls, root):
+        """构造 16 个月 × 5 只股的合成湖（财务长表 / 行业 as_of 截面 / 估值 / 指数齐备）。"""
+        import polars as pl
+
+        main = root / "lake" / "data" / "main"
+        days = cls._weekdays()
+        # instruments：DEL 2024-04 退市；OUT 行业首期后在、但之后退出成分；PIT 用于非单调公告回归
+        symbols = ["AAA.SZ", "BBB.SH", "DEL.SZ", "PIT.SZ", "OUT.SZ"]
+        names = {"AAA.SZ": "甲公司", "BBB.SH": "乙公司", "DEL.SZ": "退市公司", "PIT.SZ": "晚公告公司", "OUT.SZ": "退群公司"}
+        inst = pl.DataFrame(
+            {
+                "symbol": symbols,
+                "name": [names[s] for s in symbols],
+                "exchange": ["SZ" if s.endswith(".SZ") else "SH" for s in symbols],
+                "asset_type": ["stock"] * len(symbols),
+                "list_date": ["2018-01-01"] * len(symbols),
+                "delist_date": [None, None, "2024-04-10", None, None],
+            }
+        )
+        # daily_bars：330 个工作日（≥250 使 MA250 可算），价格递增；DEL 尾部停发（退市）
         rows = []
-        for sym, base in (("AAA.SZ", 10.0), ("BBB.SH", 20.0), ("DEL.SZ", 5.0)):
+        for sym, base in (("AAA.SZ", 10.0), ("BBB.SH", 20.0), ("DEL.SZ", 5.0), ("PIT.SZ", 30.0), ("OUT.SZ", 40.0)):
             for i, d in enumerate(days):
                 if sym == "DEL.SZ" and d > days[-60]:  # 尾部 60 个工作日停发（退市）
                     continue
@@ -130,17 +144,13 @@ class TestBuildFromSyntheticLake(_TempRootCase):
         daily = pl.DataFrame(rows).with_columns(pl.col("trade_date").str.to_date())
         # adj_factors：恒为 1（口径比值不受影响），列名用 factor（探测目标）
         adj = pl.DataFrame(
-            {"symbol": r["symbol"], "trade_date": r["trade_date"], "factor": 1.0}
-            for r in rows
-        ).head(0)
-        adj = pl.DataFrame(
             {
                 "symbol": [r["symbol"] for r in rows],
                 "trade_date": [r["trade_date"] for r in rows],
                 "factor": [1.0] * len(rows),
             }
         ).with_columns(pl.col("trade_date").str.to_date())
-        # valuation_metrics：AAA 3 月起 PE 才可读（前两月 pe=0 占位 → None）
+        # valuation_metrics：对齐真实湖——没有 turnover_rate 列；AAA 2024-02 前 pe=0 占位 → None
         val = pl.DataFrame(
             {
                 "symbol": [r["symbol"] for r in rows],
@@ -148,34 +158,87 @@ class TestBuildFromSyntheticLake(_TempRootCase):
                 "pe_ttm": [0.0 if r["trade_date"] < "2024-02-01" and r["symbol"] == "AAA.SZ" else 15.0 for r in rows],
                 "pb": [2.0] * len(rows),
                 "total_mv": [5_000_000_000.0] * len(rows),
-                "turnover_rate": [1.5] * len(rows),
             }
         ).with_columns(pl.col("trade_date").str.to_date())
-        # financial_statement_items：宽格式 + announce_date PIT
-        # AAA 的 2023Q4 财报 2024-02-20 披露 → 1 月快照不可见、2/3 月可见
+        # financial_statement_items：长表 + statement_type + announce_date PIT
+        fin_rows = [
+            # (symbol, report_period, statement_type, item_code, item_value, announce_date, consolidation)
+            # AAA：2023Q4 2024-02-20 披露 → 1 月快照不可见、2/3 月可见
+            ("AAA.SZ", "2023Q4", "indicator", "roe", 12.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "indicator", "roe", 12.0, "2024-02-20", None),  # 同值冗余行（湖重叠回补）
+            ("AAA.SZ", "2023Q4", "indicator", "gross_margin", 30.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "indicator", "revenue_yoy", 5.0, "2024-02-20", None),
+            ("AAA.SZ", "2023Q4", "indicator", "profit_yoy", 7.0, "2024-02-20", None),
+            ("AAA.SZ", "2024Q1", "indicator", "roe", 13.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "indicator", "gross_margin", 31.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "indicator", "revenue_yoy", 6.0, "2024-03-25", None),
+            ("AAA.SZ", "2024Q1", "indicator", "profit_yoy", 8.0, "2024-03-25", None),
+            # 诱饵 1：非 indicator 表的同名 item（应被 statement_type='indicator' 过滤）
+            ("AAA.SZ", "2024Q1", "balance", "roe", 999.0, "2024-03-25", None),
+            # 诱饵 2：非合并口径（应被 consolidation 过滤并记 gap，不得覆盖 13.0）
+            ("AAA.SZ", "2024Q1", "indicator", "roe", 88.0, "2024-03-25", "parent_only"),
+            ("BBB.SH", "2023Q4", "indicator", "roe", 9.0, "2024-01-10", None),
+            ("BBB.SH", "2023Q4", "indicator", "revenue_yoy", 3.0, "2024-01-10", None),
+            # PIT.SZ：公告日与报告期非单调 —— 2024Q3 在 2024-10-30 已公告，
+            # 更旧的 2024Q1 却晚到 2024-12-20 才公告（湖实测 5,576/5,603 只股票非单调）
+            ("PIT.SZ", "2023Q4", "indicator", "roe", 44.0, "2024-04-25", None),
+            ("PIT.SZ", "2023Q4", "indicator", "revenue_yoy", 1.0, "2024-04-25", None),
+            ("PIT.SZ", "2024Q3", "indicator", "roe", 33.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q3", "indicator", "revenue_yoy", 3.0, "2024-10-30", None),
+            ("PIT.SZ", "2024Q1", "indicator", "roe", 11.0, "2024-12-20", None),
+            ("PIT.SZ", "2024Q1", "indicator", "revenue_yoy", 2.0, "2024-12-20", None),
+        ]
         fin = pl.DataFrame(
-            {
-                "symbol": ["AAA.SZ", "AAA.SZ", "BBB.SH"],
-                "announce_date": ["2024-02-20", "2024-03-25", "2024-01-10"],
-                "report_date": ["2023-12-31", "2024-02-29", "2023-12-31"],
-                "roe": [12.0, 13.0, 9.0],
-                "gross_margin": [30.0, 31.0, 25.0],
-                "net_margin": [10.0, 11.0, 8.0],
-                "revenue_yoy": [5.0, 6.0, 3.0],
-                "profit_yoy": [7.0, 8.0, 4.0],
-                "ocf_to_netprofit": [1.2, 1.1, 0.9],
-                "debt_ratio": [40.0, 41.0, 55.0],
-            }
-        ).with_columns(pl.col("announce_date").str.to_date(), pl.col("report_date").str.to_date())
-        # industry_members：AAA 2 月起改行业（检验区间状态）
+            [
+                {
+                    "symbol": s,
+                    "report_period": rp,
+                    "statement_type": st,
+                    "item_code": code,
+                    "item_value": v,
+                    "announce_date": a,
+                    "consolidation": c,
+                    "vintage_kind": None,
+                }
+                for (s, rp, st, code, v, a, c) in fin_rows
+            ],
+            schema_overrides={"vintage_kind": pl.Utf8},
+        ).with_columns(pl.col("announce_date").str.to_date())
+        # industry_members：真实 schema（as_of_date 月度截面 + classification_system/l2_code）。
+        # 故意按 as_of_date 倒序写入并混入非 sw 诱饵行——旧实现依赖 parquet 行序 last-wins，
+        # 会被打乱；快照直取实现只认每个 as_of 自己的行。
+        ind_rows = [
+            # (symbol, classification_system, l2_code, as_of_date)
+            ("AAA.SZ", "sw", "801080", "2024-06-30"),   # 2024-06-30 起回电子
+            ("BBB.SH", "sw", "801780", "2024-06-30"),
+            ("PIT.SZ", "sw", "801080", "2024-06-30"),
+            ("DEL.SZ", "sw", "801080", "2024-06-30"),
+            ("AAA.SZ", "sw", "801150", "2024-02-29"),   # 2024-02-29 起医药
+            ("BBB.SH", "sw", "801780", "2024-02-29"),
+            ("PIT.SZ", "sw", "801080", "2024-02-29"),
+            ("DEL.SZ", "sw", "801080", "2024-02-29"),
+            # OUT.SZ 只在 2023-12-31 截面里 → 之后应无行业映射（退群不留映射）
+            ("OUT.SZ", "sw", "801080", "2023-12-31"),
+            ("AAA.SZ", "sw", "801080", "2023-12-31"),
+            ("BBB.SH", "sw", "801780", "2023-12-31"),
+            ("PIT.SZ", "sw", "801080", "2023-12-31"),
+            ("DEL.SZ", "sw", "801080", "2023-12-31"),
+            ("AAA.SZ", "citic", "CI999", "2024-02-29"),  # 非 sw 诱饵：应被 classification_system 过滤
+        ]
         ind = pl.DataFrame(
-            {
-                "symbol": ["AAA.SZ", "AAA.SZ", "BBB.SH"],
-                "industry": ["电子", "医药", "银行"],
-                "entry_date": ["2018-01-01", "2024-02-01", "2018-01-01"],
-                "exit_date": ["2024-02-01", None, None],
-            }
-        ).with_columns(pl.col("entry_date").str.to_date(), pl.col("exit_date").str.to_date())
+            [
+                {
+                    "symbol": s,
+                    "classification_system": cs,
+                    "l1_name": None,
+                    "l2_name": None,
+                    "l2_code": code,
+                    "as_of_date": d,
+                }
+                for (s, cs, code, d) in ind_rows
+            ],
+            schema_overrides={"l1_name": pl.Utf8, "l2_name": pl.Utf8},
+        ).with_columns(pl.col("as_of_date").str.to_date())
         # index_bars：基准（同交易日）
         bench = pl.DataFrame(
             {
@@ -199,50 +262,94 @@ class TestBuildFromSyntheticLake(_TempRootCase):
             df.write_parquet(main / name / "part-0.parquet")
         return root, days
 
-    @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
-    def test_build_end_to_end(self):
+    def _build(self):
         from pathlib import Path
 
-        tmp = self._tmp
-        root = Path(tmp) / "lake_root"
-        root.mkdir(parents=True)
+        tmp = Path(self._tmp)
+        root = tmp / "lake_root"
+        root.mkdir(parents=True, exist_ok=True)
         _, days = self._write_lake(root)
-        out_db = Path(tmp) / "panel.sqlite"
+        out_db = tmp / "panel.sqlite"
         summary = panel.build(root, out_db, bench_symbol="000300.SH")
-        self.assertEqual(len(summary["gaps"]), 0)
+        return out_db, summary, days
+
+    @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
+    def test_build_end_to_end(self):
+        out_db, summary, days = self._build()
         self.assertEqual(summary["snapshots"], 16)  # 2023-10 起 330 个工作日 ≈ 16 个完整月
         self.assertEqual(summary["coverage"][0], days[0])
+        # gap 显式记录湖固有限制：turnover_rate 缺列 / 缺 3 个指标 / 剔除 1 条非合并口径 / 行业无中文名
+        gaps = summary["gaps"]
+        self.assertEqual(len(gaps), 4, gaps)
+        self.assertTrue(any("turnover_rate" in g for g in gaps))
+        self.assertTrue(any("net_margin,ocf_to_netprofit,debt_ratio" in g for g in gaps))
+        self.assertTrue(any("consolidated" in g for g in gaps))
+        self.assertTrue(any("industry" in g and "l2_code" in g for g in gaps))
 
         # 快照行：与 store.load_snapshot 同构读回
         conn = store.connect(out_db)
         all_dates = store.list_dates(conn)
         self.assertEqual(all_dates, sorted(all_dates))  # 升序
-        first, last = all_dates[0], all_dates[-1]
-        self.assertEqual(first, "2023-10-31")
+        self.assertEqual(all_dates[0], "2023-10-31")
+        self.assertEqual(len(all_dates), 16)
         mid = next(d for d in all_dates if d.startswith("2024-02"))  # 2024 闰年 → 02-29
-        jan = store.load_snapshot(conn, first)
-        codes = {r["code"] for r in jan}
-        self.assertIn("AAA.SZ", codes)
-        self.assertIn("DEL.SZ", codes)  # 退市股保留（防幸存者偏差）
-        aaa = next(r for r in jan if r["code"] == "AAA.SZ")
-        m = aaa["metrics"]
-        self.assertEqual(m["data_source"], "cnequity_panel")
-        self.assertIsNone(m["pe_ttm"])  # 2024-02 前 pe_ttm=0 占位 → None
-        self.assertIsNone(m["roe"])  # 财报 2024-02-20 披露 → 首期不可见（PIT）
-        self.assertIsNone(m["close_to_ma250"])  # 首期只有 ~22 日历史 < 250 → 次新走 trend 缺失分支
-        self.assertEqual(aaa["industry"], "电子")  # 行业变更前（行顶层，与主链路 assemble_rows 一致）
-        self.assertEqual(m["market_cap"], 5_000_000_000.0)
 
-        feb = store.load_snapshot(conn, mid)
-        aaa_f = next(r for r in feb if r["code"] == "AAA.SZ")
-        self.assertEqual(aaa_f["metrics"]["pe_ttm"], 15.0)
-        self.assertEqual(aaa_f["metrics"]["roe"], 12.0)  # 2024-02-20 披露的 2023Q4
-        self.assertEqual(aaa_f["industry"], "医药")  # 2024-02-01 起改行业
-        mar = store.load_snapshot(conn, last)
-        aaa_m = next(r for r in mar if r["code"] == "AAA.SZ")
-        self.assertEqual(aaa_m["metrics"]["roe"], 13.0)  # 2024-03-25 披露的 2024Q1
-        self.assertIsNotNone(aaa_m["metrics"]["close_to_ma250"])  # 尾期 ≥250 日 → 年线可算
-        self.assertNotIn("DEL.SZ", {r["code"] for r in mar})  # 退市后不进快照
+        def rows_at(d):
+            return {r["code"]: r for r in store.load_snapshot(conn, d)}
+
+        # 2024-01-31：AAA 财报 2024-02-20 才披露 → roe 不可见（PIT）；pe=0 占位 → None
+        jan = rows_at("2024-01-31")
+        self.assertIn("AAA.SZ", jan)
+        self.assertIn("DEL.SZ", jan)  # 退市股保留（防幸存者偏差）
+        aaa = jan["AAA.SZ"]
+        self.assertEqual(aaa["metrics"]["data_source"], "cnequity_panel")
+        self.assertIsNone(aaa["metrics"]["pe_ttm"])
+        self.assertIsNone(aaa["metrics"]["roe"])  # 首期尚未披露 / 更早报告期未构造
+        self.assertIsNone(aaa["metrics"]["close_to_ma250"])  # 首期 ~22 日 < 250 → 次新走 trend 缺失分支
+        self.assertEqual(aaa["industry"], "801080")  # 2023-12-31 截面（电子）
+        self.assertEqual(aaa["metrics"]["market_cap"], 5_000_000_000.0)
+
+        # 2024-02-29：AAA 可见 2023Q4（roe 12.0）；行业切到 2024-02-29 截面的医药
+        feb = rows_at(mid)
+        m_feb = feb["AAA.SZ"]["metrics"]
+        self.assertEqual(m_feb["pe_ttm"], 15.0)
+        self.assertEqual(m_feb["roe"], 12.0)
+        self.assertEqual(m_feb["gross_margin"], 30.0)
+        self.assertEqual(m_feb["revenue_yoy"], 5.0)
+        self.assertEqual(m_feb["profit_yoy"], 7.0)
+        self.assertEqual(feb["AAA.SZ"]["industry"], "801150")
+        # 2024Q1 尚未公告（2024-03-25）→ 不得到 13.0
+        self.assertEqual(feb["AAA.SZ"]["metrics"]["roe"], 12.0)
+
+        # 2024-03-29：AAA 取 2024Q1 roe 13.0 —— 不是 balance 诱饵 999、也不是 parent_only 88
+        mar = rows_at(next(d for d in all_dates if d.startswith("2024-03")))
+        self.assertEqual(mar["AAA.SZ"]["metrics"]["roe"], 13.0)
+        self.assertEqual(mar["AAA.SZ"]["metrics"]["gross_margin"], 31.0)
+        self.assertEqual(mar["AAA.SZ"]["industry"], "801150")
+
+        # 2024-07-31：AAA 行业切回 2024-06-30 截面的电子（验证多期截面对齐）
+        jul = rows_at(next(d for d in all_dates if d.startswith("2024-07")))
+        self.assertEqual(jul["AAA.SZ"]["industry"], "801080")
+        # OUT.SZ 只在 2023-12-31 截面出现 → 后续快照行业应为 None（退群不残留）
+        self.assertEqual(jan["OUT.SZ"]["industry"], "801080")
+        self.assertIsNone(feb["OUT.SZ"]["industry"])
+
+        # 末尾快照：AAA MA250 可算；DEL 退市后不进快照
+        last = rows_at(all_dates[-1])
+        self.assertEqual(last["AAA.SZ"]["metrics"]["roe"], 13.0)
+        self.assertIsNotNone(last["AAA.SZ"]["metrics"]["close_to_ma250"])  # 尾期 ≥250 日 → 年线可算
+        self.assertNotIn("DEL.SZ", last)  # 退市后不进快照
+
+        # ---- 审查意见 1 回归：非单调公告序不得提前 break ----
+        # PIT.SZ：2024-10-30 已公告 2024Q3（roe 33），2024-12-20 才补公告更旧的 2024Q1（roe 11）
+        sep = rows_at(next(d for d in all_dates if d.startswith("2024-09")))
+        oct_ = rows_at(next(d for d in all_dates if d.startswith("2024-10")))
+        dec = rows_at(next(d for d in all_dates if d.startswith("2024-12")))
+        self.assertEqual(sep["PIT.SZ"]["metrics"]["roe"], 44.0)   # 2024Q3 公告前 → 2023Q4
+        self.assertEqual(oct_["PIT.SZ"]["metrics"]["roe"], 33.0)   # 已公告的 2024Q3 必须取到
+        self.assertEqual(oct_["PIT.SZ"]["metrics"]["revenue_yoy"], 3.0)
+        self.assertEqual(dec["PIT.SZ"]["metrics"]["roe"], 33.0)    # 晚公告旧报告期不覆盖更新报告期
+        # 面板 48 快照下该函数的全局一致性另由真实湖复核脚本核对（见 BACKLOG）
         conn.close()
 
         # bar/bench
@@ -268,11 +375,74 @@ class TestBuildFromSyntheticLake(_TempRootCase):
             with self.assertRaises(panel.PanelError):
                 panel.build(root, Path(tmp) / "p.sqlite")
 
+    @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
+    def test_normalize_financials_conflict_is_deterministic_and_logged(self):
+        """同 (symbol, announce, report) 指标值冲突：不依赖行序，取确定较大值并记 gap。"""
+        import polars as pl
+
+        df = pl.DataFrame(
+            [
+                {"symbol": "X.SZ", "report_period": "2024Q1", "announce_date": "2024-04-20", "item_code": "roe", "item_value": 9.0},
+                {"symbol": "X.SZ", "report_period": "2024Q1", "announce_date": "2024-04-20", "item_code": "roe", "item_value": 5.0},
+                {"symbol": "X.SZ", "report_period": "2024Q1", "announce_date": "2024-04-20", "item_code": "gross_margin", "item_value": 20.0},
+            ]
+        )
+        gaps: list[str] = []
+        facts = panel._normalize_financials(df, {"roe": "roe", "gross_margin": "gross_margin"}, "item_code", "item_value", gaps)
+        self.assertEqual(len(facts), 1)
+        self.assertEqual(facts[0][3]["roe"], 9.0)  # 与行序无关的确定性取值
+        self.assertEqual(facts[0][3]["gross_margin"], 20.0)
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("冲突 1 组", gaps[0])
+        # 同值冗余不记 gap
+        gaps2: list[str] = []
+        df2 = df.filter((pl.col("item_value") == 9.0) | (pl.col("item_code") == "gross_margin"))
+        facts2 = panel._normalize_financials(df2, {"roe": "roe", "gross_margin": "gross_margin"}, "item_code", "item_value", gaps2)
+        self.assertEqual(facts2[0][3]["roe"], 9.0)
+        self.assertEqual(gaps2, [])
+
+    @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
+    def test_valuation_turnover_gap_only_when_column_missing(self):
+        """valuation_metrics 有 turnover_rate 就不再误报 gap，且值进入索引。"""
+        import tempfile
+        from pathlib import Path
+
+        import polars as pl
+
+        def make(root: Path, with_turnover: bool) -> Path:
+            d = root / "lake" / "data" / "main" / "valuation_metrics"
+            d.mkdir(parents=True, exist_ok=True)
+            data = {
+                "symbol": ["A.SZ"],
+                "trade_date": pl.Series(["2024-01-02"]).str.to_date(),
+                "pe_ttm": [10.0],
+                "pb": [1.5],
+                "total_mv": [1e9],
+            }
+            if with_turnover:
+                data["turnover_rate"] = [2.5]
+            pl.DataFrame(data).write_parquet(d / "p.parquet")
+            return root
+
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = make(Path(tmp) / "a", True)
+            g1: list[str] = []
+            idx1 = panel._preload_valuation(r1, g1)
+            self.assertEqual(g1, [])
+            self.assertEqual(idx1["2024-01-02"]["A.SZ"]["turnover_rate"], 2.5)
+
+            r2 = make(Path(tmp) / "b", False)
+            g2: list[str] = []
+            idx2 = panel._preload_valuation(r2, g2)
+            self.assertEqual(len(g2), 1)
+            self.assertIn("turnover_rate", g2[0])
+            self.assertIsNone(idx2["2024-01-02"]["A.SZ"]["turnover_rate"])
+
 
 class TestResearchPanelReplay(TestBuildFromSyntheticLake):
     """research --panel 离线重放：面板库 → screen → forward_excess → evaluate_all。
 
-    合成湖 3 期样本不够出数——这里验证的是管线本身能跑通（gate 拒绝也是正确行为），
+    合成湖 16 期样本不够出数——这里验证的是管线本身能跑通（gate 拒绝也是正确行为），
     真实出数等正式湖面板（C4）。
     """
 
@@ -281,7 +451,6 @@ class TestResearchPanelReplay(TestBuildFromSyntheticLake):
     @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
     def test_cli_research_with_panel(self):
         import argparse
-        import tempfile
         from pathlib import Path
 
         tmp = Path(self._tmp)
@@ -291,8 +460,7 @@ class TestResearchPanelReplay(TestBuildFromSyntheticLake):
         out_db = tmp / "panel.sqlite"
         panel.build(root, out_db, bench_symbol="000300.SH")
 
-        from lt_screener import cli, rules as rules_mod
-        from lt_screener.engine import load_rules
+        from lt_screener import cli
 
         args = argparse.Namespace(
             rules=str(Path(__file__).resolve().parents[1] / "config" / "rules.json"),
@@ -321,6 +489,10 @@ class TestResearchPanelReplay(TestBuildFromSyntheticLake):
         self.assertEqual(rc, 0)
         report = (tmp / "out" / "research" / "研究检验.md").read_text(encoding="utf-8")
         self.assertIn("研究检验", report)
+        # 合成湖无股息数据 → 股东回报零覆盖：报告须披露剔除与生效权重（审查意见 3/4）
+        self.assertIn("权重口径", report)
+        self.assertIn("股东回报", report)
+        self.assertIn("随机参数基线（3 维权重随机采样）", report)
 
     @unittest.skipUnless(_HAS_POLARS, "读湖需要 polars（cnequity 环境）")
     def test_cli_research_rejects_sample_plan_with_panel(self):

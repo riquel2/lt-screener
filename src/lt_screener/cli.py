@@ -1016,6 +1016,18 @@ def cmd_research(args: argparse.Namespace) -> int:
 
     inv = payload["inventory"]
     print(f"研究检验 {payload['as_of']} | 快照日 {inv['days']} · 门槛 {inv['min_days']} · 还需 {inv['need_days']} 个交易日")
+    wts = payload.get("weights") or {}
+    if wts.get("dropped_dims"):
+        eff = wts.get("effective_weights") or {}
+        print(
+            "  [权重] 低/零覆盖维度已剔除："
+            + "、".join(
+                f"{labels.get(d, d)}（覆盖率 {(wts.get('dim_coverage') or {}).get(d, 0.0) * 100:.1f}%）"
+                for d in wts["dropped_dims"]
+            )
+            + " → 生效权重 "
+            + " / ".join(f"{labels.get(d, d)} {float(w):.3f}" for d, w in eff.items())
+        )
     ic = payload["ic"]
     ok_rows = [r for r in ic["rows"] if r.get("gate_ok")]
     print(f"  [rank IC] {'✅ ' + str(len(ok_rows)) + ' 组结果' if ok_rows else '⛔ 拒绝出数：' + str(ic.get('refusal'))}")

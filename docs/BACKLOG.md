@@ -318,3 +318,19 @@
 - 中断两次：① 沙箱 SAFE_DELETE_BULK_CONFIRM_REQUIRED 拦截 compact 的 staging 清理（65 文件 > 阈值 50）→ 非沙箱重跑；② corporate_actions 步骤中断 + 元旦 TDX/交易所源不可用（补缺批次全空返回）。
 - 369 万行 daily_bars 在 staging 待 compact 合并进 main（断点续跑自动处理）。
 - **待办（源恢复后）**：`cne init` 断点续跑 → `cne check` 验收 → `panel build` → `research --panel` 首次出数 → 抽样对 akshare 复核财务口径（C1b）。
+
+## 审查修复落地记录（2027-01-02，C 档改动审查 = R-21）
+
+对 ee3ff22 的 C 档改动做代码审查（7 条意见：1 高 / 3 中 / 3 低）后**按建议顺序**逐项落地，审查假设全部被证伪/收口（详见 `docs/research_log.md` R-21）：
+
+1. **先补回归测试**：重写 `tests/test_panel.py` 合成湖为真实 schema（长表 financial_statement_items + 月度 as_of 行业截面 + 倒序写入与 citic 诱饵 + 非单调公告日 PIT 股 PIT.SZ + 退市股 DEL + 退群股 OUT），并加冲突确定性/条件 gap 两条单测；`tests/test_research.py` 新增 `TestDroppedDimDisclosure` 三条（零覆盖剔除重归一、弱覆盖门槛与失败路径键集一致、evaluate_all 透传+报告披露）。
+2. **财务 PIT 排序键（高）**：`_preload_financials` 由“按报告期排序 break”改为 `(symbol, announce_date, report_period)` 排序；先过滤 `statement_type='indicator'`；`consolidation` 仅当有非空值时过滤非 consolidated；`_normalize_financials` 多值冲突取 max 并记 gap（确定性）。
+3. **行业 PIT 截面直取（中）**：`_preload_industry` 改读 `industry_members` 的 as_of 快照（`classification_system='sw'`、`l2_code` 优先、无快照日期列则 gap 返回），删除旧区间累积；行业不再依赖 parquet 行序、退群股不残留。
+4. **重建面板并核对差异（中）**：用新 `panel.py` 重建 `data/history_panel.sqlite`（48 快照日 · 257,510 行 · 8,288 只，652.8s，3 gaps）；与全量扫描基准逐行比对：**修正 2,985 个 (快照,股票) 对 / 583 只 / 11,247 个指标格（占面板 1.16%），残差 0、行集合差异 0、行业差异 0**（审查说的 6,862/787 是全部 symbol×快照 对，含当日无行情的 3,877 对）。
+5. **research 覆盖门槛与披露（中）**：`trial_matrix` 增加 `min_dim_coverage=0.5`（按 `(日期,有分股票)` 格子的非空覆盖率，零覆盖也剔除），达标维度重归一权重；早退/拒绝分支不再缺键（返回键集恒为 gate_ok/refusal/days/dates/top_n/trials/dropped_dims/dim_coverage/effective_weights/min_dim_coverage）；`random_weight_baseline`/`evaluate_all` 透传，`evaluate_all` 返回新增 `weights`/`labels`；报告标题改为 N 维并在二/四/五节插入「权重口径」注记；CLI 打印 `[权重]` 剔除行。当前湖无股息数据 → 股东回报（0% 覆盖）被剔除，试验在 3 维上运行（质量 0.353 / 成长 0.294 / 估值 0.353）。
+6. **重跑 research**：`out/research/研究检验.md`（+ 归档 2026-12-31 同名）于 2027-01-02 09:17 重生成，R-16~R-20 全部“修订后重算”，**R-19 结论翻转**（PBO 0.5087 > 0.5：从“未见过拟合证据”变为“证实过拟合”；训练最优 SR +0.393→测试 +0.099 衰减 75%）。
+7. **低风险项**：`_ma250_ratio` 的 `is_in` 弃用改 semi join；`check_panel_sample.py` 迁入 `scripts/` 并按 `__file__` 定位面板、支持传快照日；`turnover_rate` gap 仅在湖缺该列时记录。
+
+**测试**：无 polars `python -m pytest tests/ -q` → 280 passed / 10 skipped；带 polars `PYTHONPATH="src;../.cne-venv/Lib/site-packages"` → 290 passed。
+
+**遗留（下一档）**：① 湖无股息/turnover_rate/net_margin 等，股东回报维度零覆盖——等数据源补齐或换指标；② `data/history_panel.sqlite` 仍 untracked（未进 gitignore，体积大不进仓）；③ 面板重建依赖 `.cne-venv` 的 polars，CI 需另装；④ R-21 推翻的“财务 PIT 无实质影响”旧判断仅留在 R-21 行内，未新增独立 R 行。

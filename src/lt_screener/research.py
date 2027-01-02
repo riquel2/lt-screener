@@ -310,40 +310,51 @@ def trial_matrix(
     n_samples: int = 30,
     seed: int = 42,
     min_days: int = 5,
+    min_dim_coverage: float = 0.5,
 ) -> dict[str, Any]:
     """构造「权重方案 × 逐期 Top-N 前向超额」的试验矩阵（只保留全部方案都有效的日期）。
 
     方案 0 是当前权重，其余 n_samples 组来自 Exp(1) 归一化的 Dirichlet(1,…,1) 随机权重。
-    这份矩阵同时喂三个检验：随机基线（比较均值）、DSR（比较每期 Sharpe 与试验间方差）、
-    PBO（CSCV 切块看训练最优在样本外是否掉队）。
+    这份矩阵同时喂四个检验：随机基线（比较均值）、DSR（比较每期 Sharpe 与试验间方差）、
+    PBO（CSCV 切块看训练最优在样本外是否掉队）、子区间/训练持有切分。
+
+    维度可用性门槛（min_dim_coverage）：某维度在该样本「(日期, 有分股票)」格子中
+    **非空占比 ≥ 门槛** 才可用；否则记入 dropped_dims 并从试验方案中剔除，权重在
+    可用维度上重归一（与 engine.score_pool 综合分「可用维度重归一」同一口径）。
+    只看 cov > 0 太弱：1 只票有值也算可用，而 _weighted_top_mean 要求每只票全部
+    加权维度非空，薄覆盖维度会隐性缩池/丢日期。门槛默认 0.5，可用样本实测校准。
 
     Returns:
-        {"gate_ok", "refusal", "days", "dates", "top_n",
-         "trials": [{"name", "weights", "series"}]}；series 与 dates 等长且全部非空。
+        {"gate_ok", "refusal", "days", "dates", "top_n", "trials",
+         "dropped_dims", "dim_coverage", "effective_weights", "min_dim_coverage"}
+        —— 所有返回路径键集一致；trials 的 series 与 dates 等长且全部非空。
     """
     dim_names = list(current_weights)
-    # 零覆盖维度剔除：面板/样本里某个维度对所有票都缺失（如湖无股息数据 →
-    # 股东回报全 None）时，把它从试验方案里去掉，权重在可用维度上重归一——
-    # 与 engine.score_pool 综合分「可用维度重归一」同一口径，否则含缺失维度的
-    # 随机方案对全部日期返回 None，有效截面恒 0。
+    total_cells = sum(len(m) for m in dims_by_date.values())
     cov: dict[str, int] = {d: 0 for d in dim_names}
     for m in dims_by_date.values():
         for dv in m.values():
-            for dname in dv:
-                if dname in cov:
+            for dname in dim_names:
+                if dv.get(dname) is not None:
                     cov[dname] += 1
-    usable = [d for d in dim_names if cov[d] > 0]
-    dropped = [d for d in dim_names if cov[d] == 0]
-    if not usable:
-        base: dict[str, Any] = {"gate_ok": False, "refusal": None, "days": 0, "dates": [], "top_n": int(top_n), "trials": []}
-        base["refusal"] = "所有维度在本样本均无覆盖，无法构造试验矩阵"
-        return base
+    ratio = {d: (cov[d] / total_cells if total_cells else 0.0) for d in dim_names}
+    usable = [d for d in dim_names if cov[d] > 0 and ratio[d] >= float(min_dim_coverage)]
+    dropped = [d for d in dim_names if d not in usable]
     denom = sum(float(current_weights[d]) for d in usable) or 1.0
+    effective_weights = {d: float(current_weights[d]) / denom for d in usable}
     dates_all = [d for d in sorted(dims_by_date) if d in fwd_by_date and dims_by_date[d]]
     base: dict[str, Any] = {
         "gate_ok": False, "refusal": None, "days": len(dates_all), "dates": [], "top_n": int(top_n), "trials": [],
         "dropped_dims": dropped,
+        "dim_coverage": {d: round(ratio[d], 4) for d in dim_names},
+        "effective_weights": effective_weights,
+        "min_dim_coverage": float(min_dim_coverage),
     }
+    if not usable:
+        base["refusal"] = (
+            f"所有维度在本样本均无覆盖（覆盖率门槛 {float(min_dim_coverage):.0%}），无法构造试验矩阵"
+        )
+        return base
     if len(dates_all) < int(min_days):
         base["refusal"] = (
             f"截面天数 {len(dates_all)} < 门槛 {int(min_days)}，随机基线需要至少 {int(min_days)} 个快照日"
@@ -352,7 +363,7 @@ def trial_matrix(
 
     rng = random.Random(int(seed))
     plans: list[tuple[str, dict[str, float]]] = [
-        ("current", {d: float(current_weights[d]) / denom for d in usable})
+        ("current", dict(effective_weights))
     ]
     for i in range(int(n_samples)):
         raw = {d: rng.expovariate(1.0) for d in usable}
@@ -387,29 +398,37 @@ def random_weight_baseline(
     n_samples: int = 30,
     seed: int = 42,
     min_days: int = 5,
+    min_dim_coverage: float = 0.5,
 ) -> dict[str, Any]:
     """随机参数基线：当前四维权重选的组合，是否显著优于随机权重？
 
     随机权重来自 Exp(1)，归一化后即 Dirichlet(1,…,1) 均匀采样（含边界附近，不刻意避开）。
     比较口径：每期 top_n 等权组合的前瞻超额均值 → 跨期平均；p 值 = 基线中 ≥ 当前值的比例。
+    低/零覆盖维度由 trial_matrix 的覆盖率门槛剔除并重归一，返回里带 dropped_dims /
+    effective_weights / dim_coverage（与实际运行的试验矩阵同口径）。
 
     Args:
         dims_by_date: {日期: {code: {维度: 0-100 分}}}。
         fwd_by_date: {日期: {code: 未来超额收益}}。
         current_weights: 当前四维权重（如 quality=30, growth=25, valuation=30, shareholder=15）。
         top_n / n_samples / seed / min_days: 组合只数、随机组数、随机种子、最少期数门槛。
+        min_dim_coverage: 维度可用覆盖率门槛（默认 0.5，见 trial_matrix）。
 
     Returns:
         {"gate_ok", "refusal", "days", "current", "baseline_mean", "baseline_median",
-         "baseline_p90", "p_value", "n_samples"}
+         "baseline_p90", "p_value", "n_samples", "dropped_dims", "effective_weights", "dim_coverage"}
     """
     tm = trial_matrix(
         dims_by_date, fwd_by_date, current_weights,
         top_n=top_n, n_samples=n_samples, seed=seed, min_days=min_days,
+        min_dim_coverage=min_dim_coverage,
     )
     base: dict[str, Any] = {
         "gate_ok": False, "refusal": tm["refusal"], "days": tm["days"],
         "n_samples": int(n_samples), "top_n": int(top_n),
+        "dropped_dims": list(tm.get("dropped_dims") or []),
+        "effective_weights": dict(tm.get("effective_weights") or {}),
+        "dim_coverage": dict(tm.get("dim_coverage") or {}),
     }
     if not tm["gate_ok"]:
         return base
@@ -1167,6 +1186,7 @@ def evaluate_all(
     min_periods: int = 4,
     dates_by_horizon: Mapping[int, Sequence[str]] | None = None,
     trade_index: Mapping[str, int] | None = None,
+    min_dim_coverage: float = 0.5,
 ) -> dict[str, Any]:
     """一次算完六项检验；任意一项样本不足时该项 gate 拒绝（不拖累其它项）。
 
@@ -1186,10 +1206,12 @@ def evaluate_all(
         labels: {维度key: 中文名}；缺省用原 key。
         top_n / n_samples / seed / alpha / min_days / min_names / min_years / period / holding / min_periods:
             各检验的参数（见对应函数）。
+        min_dim_coverage: 试验矩阵的维度可用覆盖率门槛（默认 0.5，见 trial_matrix）。
 
     Returns:
         可直接交给 render_research_report 的 payload；除原有 ic / random_weights / kendall_w / phase
-        外，新增 tail_excess（尾部超额，用第一个 horizon）、dsr 与 pbo（多重检验，同 horizon）。
+        外，新增 tail_excess（尾部超额，用第一个 horizon）、dsr 与 pbo（多重检验，同 horizon）、
+        weights（当前权重 / 生效权重 / 被剔除的低零覆盖维度 / 各维度覆盖率）。
     """
     lab = dict(labels or {})
     dates = sorted(scores_by_date)
@@ -1267,6 +1289,7 @@ def evaluate_all(
         n_samples=n_samples,
         seed=seed,
         min_days=int(min_days),
+        min_dim_coverage=float(min_dim_coverage),
     )
     rw["horizon"] = h0
 
@@ -1287,7 +1310,23 @@ def evaluate_all(
     tm = trial_matrix(
         dims_by_date, fwd0, current_weights,
         top_n=top_n, n_samples=n_samples, seed=seed, min_days=int(min_days),
+        min_dim_coverage=float(min_dim_coverage),
     )
+    # 维度剔除/生效权重的唯一来源是试验矩阵 tm：同步到随机基线结果与 payload，
+    # 供报告各小节披露（DSR/PBO/子区间/训练持有切分都跑在同一个 tm 上）。
+    dropped_dims = list(tm.get("dropped_dims") or [])
+    effective_weights = dict(tm.get("effective_weights") or {})
+    dim_coverage = dict(tm.get("dim_coverage") or {})
+    rw["dropped_dims"] = dropped_dims
+    rw["effective_weights"] = effective_weights
+    rw["dim_coverage"] = dim_coverage
+    weights_info = {
+        "current": {str(d): float(w) for d, w in current_weights.items()},
+        "effective_weights": effective_weights,
+        "dropped_dims": dropped_dims,
+        "dim_coverage": dim_coverage,
+        "min_dim_coverage": float(min_dim_coverage),
+    }
     if tm["gate_ok"]:
         day_list = tm["dates"]
         ne0 = _eff_n(day_list, h0)
@@ -1337,6 +1376,7 @@ def evaluate_all(
 
     return {
         "inventory": inv,
+        "labels": lab,
         "ic": ic,
         "random_weights": rw,
         "tail_excess": te,
@@ -1346,6 +1386,7 @@ def evaluate_all(
         "train_hold": th,
         "kendall_w": kw,
         "phase": ph,
+        "weights": weights_info,
     }
 
 
@@ -1361,6 +1402,28 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
     lines: list[str] = []
     a = lines.append
     inv = payload.get("inventory") or {}
+    lab = dict(payload.get("labels") or {})
+    wts = payload.get("weights") or {}
+    w_dropped = list(wts.get("dropped_dims") or [])
+    w_eff = dict(wts.get("effective_weights") or {})
+    w_cur = dict(wts.get("current") or w_eff)
+    w_cov = dict(wts.get("dim_coverage") or {})
+
+    def _weights_note() -> str | None:
+        """被剔除的低/零覆盖维度 + 生效权重注记（没有剔除时返回 None，不打扰阅读）。"""
+        if not w_dropped or not w_eff:
+            return None
+        drop_txt = "、".join(
+            f"{lab.get(d, d)}（覆盖率 {float(w_cov.get(d, 0.0)) * 100:.1f}%）" for d in w_dropped
+        )
+        eff_txt = " / ".join(f"{lab.get(d, d)} {float(w):.3f}" for d, w in w_eff.items())
+        cur_txt = ", ".join(f"{lab.get(d, d)} {float(w):.0f}" for d, w in w_cur.items()) or "—"
+        return (
+            f"> 权重口径：{drop_txt} 在该样本低/零覆盖（门槛 {float(wts.get('min_dim_coverage', 0.5)):.0%}），"
+            f"已从试验矩阵剔除；下方检验实际在 {len(w_eff)} 维上运行，生效权重 {eff_txt}"
+            f"（原权重 {cur_txt} 在可用维度上重归一，与 engine.score_pool 同口径）。"
+        )
+
     a(f"# 研究检验报告 · {payload.get('as_of', '')}")
     a("")
     a(f"生成时间：{payload.get('generated_at', '')}")
@@ -1420,8 +1483,13 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
     a("")
 
     rw = payload.get("random_weights") or {}
-    a("## 二、随机参数基线（四维权重随机采样）")
+    n_used_dims = len(w_eff) if w_eff else len(w_cur)
+    a(f"## 二、随机参数基线（{n_used_dims} 维权重随机采样）")
     a("")
+    note = _weights_note()
+    if note:
+        a(note)
+        a("")
     if not rw.get("gate_ok"):
         a(f"> ⛔ 拒绝出数：{rw.get('refusal') or '样本不足'}")
     else:
@@ -1454,6 +1522,10 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
     pbo = payload.get("pbo") or {}
     a("## 四、多重检验：DSR 与 PBO（CSCV）")
     a("")
+    note = _weights_note()
+    if note:
+        a(note + " 本节 DSR / PBO 均在该生效权重的试验矩阵上计算。")
+        a("")
     a("### DSR（Deflated Sharpe Ratio）")
     a("")
     if not dsr.get("gate_ok"):
@@ -1483,6 +1555,10 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
     th = payload.get("train_hold") or {}
     a("## 五、子区间稳健性与训练/持有切分")
     a("")
+    note = _weights_note()
+    if note:
+        a(note + " 本节两项同样共用该试验矩阵。")
+        a("")
     a("### 按年度切分（当前权重）")
     a("")
     if not sub.get("gate_ok") and not sub.get("by_year"):
@@ -1568,6 +1644,9 @@ def render_research_report(payload: Mapping[str, Any]) -> str:
       "两者都只做描述性探针，不单独构成显著性判决。")
     a("- Kendall W 对未排到的对象给中间平均名次；p 用 Wilson–Hilferty 近似。")
     a("- 调仓相位敏感性：把调仓起始点平移 0..period−1 个交易日重算；相位间极差大说明结果对起始日敏感。")
+    a("- 维度可用性门槛：某维度在 (日期, 有分股票) 格子中非空覆盖率 ≥ 50% 才可用；低于门槛的维度"
+      "从试验矩阵剔除、权重在可用维度上重归一（与 engine.score_pool 同口径），"
+      "被剔除维度 / 覆盖率 / 生效权重写入 payload.weights 并在第二、四、五节披露。")
     a("- **样本不足时一律拒绝出数**；本报告不是收益预测，不构成投资建议。")
     a("")
     return "\n".join(lines)
