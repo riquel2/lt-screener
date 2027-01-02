@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import unittest
+from pathlib import Path
 
 from lt_screener import panel
 from lt_screener import store
@@ -161,6 +162,80 @@ class _TempRootCase(unittest.TestCase):
 
         self._tmp = tempfile.mkdtemp(prefix="panel-test-")
         self.addCleanup(shutil.rmtree, self._tmp, True)
+
+
+class TestLakeConsistency(_TempRootCase):
+    """verify_lake_consistency：catalog 活跃引用 vs 磁盘 parquet 的失配检测。"""
+
+    def _make_catalog(self, root, rows):
+        cat = root / "lake" / "catalog.sqlite"
+        cat.parent.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(cat)
+        c.execute(
+            "CREATE TABLE ducklake_data_file "
+            "(path TEXT, path_is_relative INTEGER, end_snapshot INTEGER)"
+        )
+        for p, rel in rows:
+            c.execute("INSERT INTO ducklake_data_file VALUES (?, ?, NULL)", (p, rel))
+        c.commit()
+        c.close()
+
+    def test_skip_when_no_catalog(self):
+        root = Path(self._tmp)
+        res = panel.verify_lake_consistency(root)
+        self.assertFalse(res["checked"])
+        self.assertIn("catalog", res["reason"])
+
+    def test_ok_when_disk_matches_catalog(self):
+        root = Path(self._tmp)
+        f1 = root / "lake" / "data" / "main" / "daily_bars" / "2024-01" / "part-a.parquet"
+        f1.parent.mkdir(parents=True, exist_ok=True)
+        f1.write_bytes(b"x")
+        self._make_catalog(root, [(str(f1).replace("\\", "/"), 0)])
+        res = panel.verify_lake_consistency(root, datasets=["daily_bars"])
+        self.assertTrue(res["checked"])
+        self.assertEqual(res["dangling"], [])
+        self.assertEqual(res["orphans"], [])
+        self.assertEqual(res["active_files"], 1)
+
+    def test_dangling_active_ref_raises(self):
+        root = Path(self._tmp)
+        gone = root / "lake" / "data" / "main" / "corporate_actions" / "2023" / "part-gone.parquet"
+        self._make_catalog(root, [(str(gone).replace("\\", "/"), 0)])
+        with self.assertRaises(panel.PanelError) as cm:
+            panel.verify_lake_consistency(root, datasets=["corporate_actions"])
+        self.assertIn("dangling", str(cm.exception))
+
+    def test_orphan_retired_file_raises(self):
+        root = Path(self._tmp)
+        keep = root / "lake" / "data" / "main" / "daily_bars" / "2024-01" / "part-a.parquet"
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_bytes(b"x")
+        orphan = root / "lake" / "data" / "main" / "daily_bars" / "2024-01" / "part-retired.parquet"
+        orphan.write_bytes(b"y")
+        self._make_catalog(root, [(str(keep).replace("\\", "/"), 0)])
+        with self.assertRaises(panel.PanelError) as cm:
+            panel.verify_lake_consistency(root, datasets=["daily_bars"])
+        self.assertIn("孤儿", str(cm.exception))
+        self.assertIn("part-retired.parquet", str(cm.exception))
+
+    def test_inlined_relative_entries_are_ignored(self):
+        # ducklake-*.parquet（path_is_relative=1）是 inlined data 逻辑名，不是磁盘文件
+        root = Path(self._tmp)
+        keep = root / "lake" / "data" / "main" / "instruments" / "part-a.parquet"
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_bytes(b"x")
+        self._make_catalog(
+            root,
+            [
+                (str(keep).replace("\\", "/"), 0),
+                ("ducklake-01a2d064-f69e-7b7c-a11e-892ea361b47f.parquet", 1),
+            ],
+        )
+        res = panel.verify_lake_consistency(root, datasets=["instruments"])
+        self.assertTrue(res["checked"])
+        self.assertEqual(res["dangling"], [])
+        self.assertEqual(res["orphans"], [])
 
 
 class TestBuildFromSyntheticLake(_TempRootCase):

@@ -46,6 +46,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from datetime import date, timedelta
@@ -238,6 +239,125 @@ def _lake_parquet_glob(lake_root: str | Path, dataset: str) -> str:
     return str(base / "**" / "*.parquet")
 
 
+# 面板要读的湖数据集（自检范围；其余数据集的问题不阻塞面板构建）
+PANEL_READ_DATASETS: tuple[str, ...] = (
+    "instruments",
+    "daily_bars",
+    "corporate_actions",
+    "trading_calendar",
+    "trading_status",
+    "index_bars",
+    "adj_factors",
+    "financial_statement_items",
+    "industry_members",
+    "valuation_metrics",
+)
+
+
+def verify_lake_consistency(
+    lake_root: str | Path, datasets: Sequence[str] | None = None
+) -> dict[str, Any]:
+    """面板构建前的湖一致性自检（纯 stdlib、只读）。
+
+    背景：面板按目录 glob（``lake/data/main/<dataset>/**/*.parquet``）读数，
+    而 DuckLake 的真实读集由 ``lake/catalog.sqlite`` 的活跃数据文件
+    （``end_snapshot IS NULL``）决定。两者失配有两种已发生过的故障：
+
+    - **dangling**：catalog 活跃引用指向的文件不在磁盘
+      （曾导致 compact/取数 ``FileNotFoundError``，2023 分红回补时出现过）；
+    - **orphan**：磁盘上存在但 catalog 无活跃引用的退役残留 parquet
+      （会被目录扫描重复计入 → 快照行数虚增，2023 曾混入 67 条重复）。
+
+    两类问题均抛 :class:`PanelError` 阻断构建。``path_is_relative=1`` 的
+    ``ducklake-*.parquet`` 是 DuckLake inlined data 的逻辑名（数据存在
+    catalog 内部），不是磁盘文件，跳过。catalog 不存在（合成湖/测试环境）
+    时返回 ``checked=False`` 并跳过。
+    """
+    root = Path(lake_root).resolve()
+    names = list(datasets or PANEL_READ_DATASETS)
+    name_set = set(names)
+    cat = root / "lake" / "catalog.sqlite"
+    result: dict[str, Any] = {
+        "checked": False,
+        "datasets": names,
+        "dangling": [],
+        "orphans": [],
+        "active_files": 0,
+    }
+    if not cat.exists():
+        result["reason"] = "catalog.sqlite 不存在（合成湖或未接 DuckLake），跳过一致性检查"
+        return result
+
+    def _norm(p: Path) -> str:
+        return os.path.normcase(os.path.normpath(str(p)))
+
+    conn = sqlite3.connect(f"file:{cat}?mode=ro", uri=True)
+    try:
+        tables = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if "ducklake_data_file" not in tables:
+            result["reason"] = "catalog 无 ducklake_data_file 表，跳过一致性检查"
+            return result
+        data_main = root / "lake" / "data" / "main"
+        main_prefix = _norm(data_main) + os.sep
+        active: set[str] = set()
+        dangling: list[str] = []
+        for path, rel in conn.execute(
+            "SELECT path, path_is_relative FROM ducklake_data_file "
+            "WHERE end_snapshot IS NULL"
+        ):
+            if rel:
+                continue  # inlined data 逻辑名，非磁盘文件
+            p = Path(path)
+            pn = _norm(p)
+            if not pn.startswith(main_prefix):
+                continue  # 不在 main 数据区（_revisions 等），面板不读
+            segs = p.parts
+            ds_name = None
+            for cand in (segs[-2] if len(segs) >= 2 else None, segs[-3] if len(segs) >= 3 else None):
+                if cand in name_set:
+                    ds_name = cand
+                    break
+            if ds_name is None:
+                continue
+            result["active_files"] += 1
+            if p.exists():
+                active.add(pn)
+            else:
+                dangling.append(str(p))
+        orphans: list[str] = []
+        for ds_name in names:
+            d = data_main / ds_name
+            if not d.exists():
+                continue
+            for f in d.rglob("*.parquet"):
+                if _norm(f) not in active:
+                    orphans.append(str(f))
+        result["checked"] = True
+        result["dangling"] = dangling
+        result["orphans"] = orphans
+        if dangling:
+            raise PanelError(
+                "panel: 湖 catalog 活跃引用指向不存在的文件（dangling，"
+                "会导致湖 compact/取数 FileNotFoundError）：\n  "
+                + "\n  ".join(dangling[:10])
+                + ("\n  ..." if len(dangling) > 10 else "")
+                + "\n→ 请先修复湖（还原文件或回补）再构建面板"
+            )
+        if orphans:
+            raise PanelError(
+                "panel: 湖数据目录存在 catalog 无活跃引用的孤儿 parquet"
+                "（退役残留会被面板目录扫描重复计入、行数虚增）：\n  "
+                + "\n  ".join(orphans[:10])
+                + ("\n  ..." if len(orphans) > 10 else "")
+                + "\n→ 请把退役文件移出湖目录（或让湖完成清理）再构建面板"
+            )
+        return result
+    finally:
+        conn.close()
+
+
 def _read_lake(
     lake_root: str | Path,
     dataset: str,
@@ -281,6 +401,10 @@ def build(
     updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
     gaps: list[str] = []
 
+    # 0. 湖一致性自检：catalog 活跃引用 vs 磁盘 parquet，悬空/孤儿直接报错
+    #    （孤儿退役文件曾被目录扫描重复计入，2023 分区混入 67 条重复行）
+    consistency = verify_lake_consistency(lake_root)
+
     # 1. 全市场代码（含窗口内退市股——防幸存者偏差的核心）
     inst = _read_lake(lake_root, "instruments", LAKE_INSTRUMENT_COLS)
     codes_info: dict[str, dict[str, Any]] = {}
@@ -320,6 +444,18 @@ def build(
         set_meta(conn, "coverage_start", trade_days[0])
         set_meta(conn, "coverage_end", trade_days[-1])
         set_meta(conn, "built_at", updated_at)
+        set_meta(
+            conn,
+            "lake_consistency",
+            json.dumps(
+                {
+                    "checked": consistency["checked"],
+                    "active_files": consistency["active_files"],
+                    "reason": consistency.get("reason"),
+                },
+                ensure_ascii=False,
+            ),
+        )
         set_meta(
             conn,
             "fin_derived",
