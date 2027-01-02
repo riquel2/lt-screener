@@ -7,7 +7,7 @@
   "horizon_days": 120,
   "exit_date": null,
   "panel_built_at": "2027-01-02T16:57:58",
-  "generated_at": "2027-01-02T17:10:30",
+  "generated_at": "2027-01-02T17:46:01",
   "pool": 397,
   "top30": {
    "V0 现行": [
@@ -146,6 +146,12 @@
    "SH3 SH1+SH2": 0.43333333333333335
   },
   "returns": {
+   "V0 现行": null,
+   "SH1 成长不做行业中性": null,
+   "SH2 估值只罚极端贵(>85分位)": null,
+   "SH3 SH1+SH2": null
+  },
+  "top30_n": {
    "V0 现行": null,
    "SH1 成长不做行业中性": null,
    "SH2 估值只罚极端贵(>85分位)": null,

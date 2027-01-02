@@ -139,6 +139,7 @@ def main() -> None:
         "top30": {},
         "turnover": {},
         "returns": {},
+        "top30_n": {},
         "industry_conc_max": {},
     }
     for name, by_date in shadows.items():
@@ -147,12 +148,15 @@ def main() -> None:
             continue
         top = _topn(scores, args.top)
         rec["top30"][name] = top
-        # 收益：exit 可得才算，否则待补
+        # 收益：exit 可得才算，否则待补；top30_n 记录有效个股数（缺 bar/停牌会被
+        # _eval_signal 静默剔出等权均值，必须显式落台账，防止「未到期」与「缺票」混淆）
         if d_exit is not None:
             ev = aus._eval_signal(ctx, scores, snap, d_exit)
             rec["returns"][name] = None if ev is None else ev.get("spread")
+            rec["top30_n"][name] = None if ev is None else ev.get("top30_n")
         else:
             rec["returns"][name] = None
+            rec["top30_n"][name] = None
         # 换手（对上一期 Top30 按代码交集）
         if prev and (by_date.get(prev) or {}):
             prev_top = set(_topn(by_date[prev], args.top))
@@ -182,9 +186,16 @@ def main() -> None:
     )
     pend = f"待填（{args.horizon}d 未到期）"
     entry_txt = entry or "待定（快照后首个交易日，bars 未覆盖）"
+    n_min = max(1, round(args.top * 0.9))  # 有效个股数低于 90% 视为缺票告警
 
     def _ret(name: str) -> str:
-        return pend if rec["returns"].get(name) is None else _fmt_pct(rec["returns"][name])
+        if rec["returns"].get(name) is None:
+            return pend
+        n = rec.get("top30_n", {}).get(name)
+        s = _fmt_pct(rec["returns"][name])
+        if n is not None and n < args.top:
+            return f"{s} ({n}/{args.top})"
+        return s
 
     v0t = rec["turnover"].get("V0 现行")
     sh1t = rec["turnover"].get("SH1 成长不做行业中性")
@@ -193,6 +204,13 @@ def main() -> None:
     note = f"信号快照 {snap}，{entry_txt} 开盘入场"
     if rec["pool"] < 300:
         note += "；⚠️ 候选池 <300 触发降仓/减持仓告警"
+    short_n = [
+        f"{nm.split()[0]} {nn}/{args.top}"
+        for nm, nn in rec.get("top30_n", {}).items()
+        if nn is not None and nn < n_min
+    ]
+    if short_n:
+        note += "；⚠️ 到期缺票（停牌/缺 bar，等权按有效只数）： " + "、".join(short_n)
     row = (
         f"| {rec['label']} | {rec['pool']} | {_ret('V0 现行')} | {_ret('SH1 成长不做行业中性')} | "
         f"{_ret('SH2 估值只罚极端贵(>85分位)')} | — | — | "
@@ -224,6 +242,10 @@ def main() -> None:
         meta = {c["code"]: c for c in data[snap]}
         items = [f"{c}({meta[c]['industry']})" for c in top if c in meta]
         lines.append(f"- **{name}** Top{len(top)}：" + "、".join(items))
+        n = rec.get("top30_n", {}).get(name)
+        if rec["returns"].get(name) is not None:
+            tag = "" if n is None or n >= args.top else f"（⚠️ 缺票，有效 {n}/{args.top}）"
+            lines.append(f"  - 120d 超额：{_fmt_pct(rec['returns'][name])}{tag}")
     lines.append("")
     block = "\n".join(lines)
     if detail_re.search(text):
