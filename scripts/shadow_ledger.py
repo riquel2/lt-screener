@@ -160,7 +160,8 @@ def main() -> None:
         # 换手（对上一期 Top30 按代码交集）
         if prev and (by_date.get(prev) or {}):
             prev_top = set(_topn(by_date[prev], args.top))
-            rec["turnover"][name] = 1.0 - len(set(top) & prev_top) / args.top
+            # 换手分母用当期实际入选数：池子 <30 时 top 不足 30 只，除以 30 会虚增换手
+            rec["turnover"][name] = 1.0 - len(set(top) & prev_top) / max(1, len(top))
         # 行业集中度（Top30 内最大 SW 二级码占比）
         ind = Counter(c["industry"] for c in data[snap] if c["code"] in set(top))
         rec["industry_conc_max"][name] = (max(ind.values()) / len(top)) if ind and top else None
@@ -186,15 +187,21 @@ def main() -> None:
     )
     pend = f"待填（{args.horizon}d 未到期）"
     entry_txt = entry or "待定（快照后首个交易日，bars 未覆盖）"
-    n_min = max(1, round(args.top * 0.9))  # 有效个股数低于 90% 视为缺票告警
+
+    def _denom(name: str) -> int:
+        # 分母用当期实际入选数（池子 <30 时 top30 不足 30 只），不用硬编码 args.top
+        return max(1, len(rec.get("top30", {}).get(name) or []))
+
+    def _n_min(name: str) -> int:
+        return max(1, round(_denom(name) * 0.9))  # 有效个股数低于 90% 视为缺票告警
 
     def _ret(name: str) -> str:
         if rec["returns"].get(name) is None:
             return pend
         n = rec.get("top30_n", {}).get(name)
         s = _fmt_pct(rec["returns"][name])
-        if n is not None and n < args.top:
-            return f"{s} ({n}/{args.top})"
+        if n is not None and n < _denom(name):
+            return f"{s} ({n}/{_denom(name)})"
         return s
 
     v0t = rec["turnover"].get("V0 现行")
@@ -205,9 +212,9 @@ def main() -> None:
     if rec["pool"] < 300:
         note += "；⚠️ 候选池 <300 触发降仓/减持仓告警"
     short_n = [
-        f"{nm.split()[0]} {nn}/{args.top}"
+        f"{nm.split()[0]} {nn}/{_denom(nm)}"
         for nm, nn in rec.get("top30_n", {}).items()
-        if nn is not None and nn < n_min
+        if nn is not None and nn < _n_min(nm)
     ]
     if short_n:
         note += "；⚠️ 到期缺票（停牌/缺 bar，等权按有效只数）： " + "、".join(short_n)
@@ -244,7 +251,7 @@ def main() -> None:
         lines.append(f"- **{name}** Top{len(top)}：" + "、".join(items))
         n = rec.get("top30_n", {}).get(name)
         if rec["returns"].get(name) is not None:
-            tag = "" if n is None or n >= args.top else f"（⚠️ 缺票，有效 {n}/{args.top}）"
+            tag = "" if n is None or n >= _denom(name) else f"（⚠️ 缺票，有效 {n}/{_denom(name)}）"
             lines.append(f"  - 120d 超额：{_fmt_pct(rec['returns'][name])}{tag}")
     lines.append("")
     block = "\n".join(lines)
