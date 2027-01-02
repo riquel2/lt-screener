@@ -765,5 +765,77 @@ class TestDroppedDimDisclosure(unittest.TestCase):
         self.assertIn("随机参数基线（4 维权重随机采样）", md2)
 
 
+class TestReplayPerformance(unittest.TestCase):
+    """单期回放（replay_performance）：T+1 开盘买 → until 收盘卖，等权、含提前停牌/缺失。"""
+
+    BENCH = [
+        {"date": "2024-12-31", "open": 90.0, "close": 91.0},
+        {"date": "2025-01-02", "open": 100.0, "close": 99.0},
+        {"date": "2026-12-31", "open": 110.0, "close": 121.0},
+    ]
+    BARS = {
+        "A": [
+            {"date": "2024-12-31", "open": 1.0, "close": 1.0},        # as_of 当日及之前不参与入场
+            {"date": "2025-01-02", "open": 10.0, "close": 10.5},
+            {"date": "2025-06-30", "open": 11.0, "close": 12.0},
+            {"date": "2026-12-31", "open": 20.0, "close": 22.0},        # 22/10-1 = +120%
+        ],
+        "B": [
+            {"date": "2025-01-02", "open": 20.0, "close": 19.0},
+            {"date": "2026-12-31", "open": 18.0, "close": 18.0},        # 18/20-1 = -10%
+        ],
+        "C": [
+            {"date": "2025-01-02", "open": 5.0, "close": 5.0},
+            {"date": "2025-06-30", "open": 4.0, "close": 4.0},          # 4/5-1 = -20%，2025-06-30 后停牌
+        ],
+        "ONEBAR": [{"date": "2025-01-02", "open": 8.0, "close": 8.0}],  # 不足 2 根 → missing
+    }
+
+    def test_window_returns_excess_and_truncation(self) -> None:
+        r = research.replay_performance(self.BARS, self.BENCH, ["A", "B", "C", "ONEBAR", "NODATA", "A"], "2025-01-01", "2026-12-31")
+        self.assertEqual(r["entry_date"], "2025-01-02")
+        self.assertEqual(r["exit_date"], "2026-12-31")
+        self.assertAlmostEqual(r["bench_return"], 121.0 / 100.0 - 1.0, places=12)
+        self.assertEqual(r["n"], 3)
+        self.assertEqual(r["missing"], ["ONEBAR", "NODATA"])
+        # 重复代码只计一次
+        self.assertEqual(sorted(r["per_code"]), ["A", "B", "C"])
+        a, b, c = r["per_code"]["A"], r["per_code"]["B"], r["per_code"]["C"]
+        self.assertAlmostEqual(a["return"], 1.2, places=12)
+        self.assertAlmostEqual(a["excess"], 1.2 - 0.21, places=12)
+        self.assertFalse(a["truncated"])
+        self.assertEqual(a["entry_date"], "2025-01-02")
+        self.assertAlmostEqual(b["return"], -0.10, places=12)
+        self.assertAlmostEqual(c["return"], -0.20, places=12)
+        self.assertTrue(c["truncated"])
+        self.assertEqual(c["exit_date"], "2025-06-30")
+        self.assertEqual(r["n_truncated"], 1)
+        self.assertAlmostEqual(r["mean_return"], (1.2 - 0.10 - 0.20) / 3, places=12)
+        self.assertAlmostEqual(r["median_return"], -0.10, places=12)
+        self.assertAlmostEqual(r["excess"], (1.2 - 0.10 - 0.20) / 3 - 0.21, places=12)
+        # 只有 A 跑赢基准（+120% > +21%）
+        self.assertAlmostEqual(r["win_rate"], 1 / 3, places=12)
+
+    def test_unsorted_bars_and_all_missing(self) -> None:
+        unsorted = {"A": list(reversed(self.BARS["A"]))}
+        r = research.replay_performance(unsorted, list(reversed(self.BENCH)), ["A"], "2025-01-01", "2026-12-31")
+        self.assertAlmostEqual(r["per_code"]["A"]["return"], 1.2, places=12)
+        empty = research.replay_performance(self.BARS, self.BENCH, [], "2025-01-01", "2026-12-31")
+        self.assertEqual(empty["n"], 0)
+        self.assertIsNone(empty["mean_return"])
+        self.assertIsNone(empty["excess"])
+        self.assertIsNone(empty["win_rate"])
+        self.assertEqual(empty["per_code"], {})
+
+    def test_invalid_range_or_short_bench_raises(self) -> None:
+        with self.assertRaises(research.ResearchError):
+            research.replay_performance(self.BARS, self.BENCH, ["A"], "2026-12-31", "2025-01-01")
+        with self.assertRaises(research.ResearchError):
+            research.replay_performance(self.BARS, self.BENCH, ["A"], "2025-01-01", "2025-01-01")
+        one_bench = [b for b in self.BENCH if b["date"] == "2025-01-02"]
+        with self.assertRaises(research.ResearchError):
+            research.replay_performance(self.BARS, one_bench, ["A"], "2025-01-01", "2026-12-31")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import random
+import statistics
 from itertools import combinations
 from typing import Any, Callable, Mapping, Sequence
 
@@ -1101,6 +1102,120 @@ def forward_excess(
                 continue
             row[c] = (o1 / o0 - 1.0) - (bo1 / bo0 - 1.0)
         out[d] = row
+    return out
+
+
+def _replay_positive(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x > 0 else None
+
+
+def replay_performance(
+    bars_by_code: Mapping[str, Sequence[Mapping[str, Any]]],
+    bench_bars: Sequence[Mapping[str, Any]],
+    codes: Sequence[str],
+    as_of: str,
+    until: str,
+) -> dict[str, Any]:
+    """单期买入持有回放：as_of 收盘出信号，T+1 开盘等权买入，until 收盘卖出。
+
+    与 ``forward_excess`` 同一可执行口径（信号日之后第一根 K 线的开盘价入场），
+    只是持有到固定截止日 ``until`` 而不是固定交易日数——用于「某天筛选出的高分股
+    到某天表现如何」的示例/回归核对。
+
+    规则：
+    - 个股入场 = as_of 之后第一根 bar 的 open；出场 = until 及之前最后一根 bar 的 close；
+    - 基准入场/出场同法（as_of 后第一根 bench open → until 前最后一根 bench close）；
+    - 提前停止交易（退市/长期停牌）的标的按最后一根可得 bar 的 close 计，标 ``truncated``；
+    - 区间内不足 2 根 bar（或价格非正）的代码进 ``missing``，不计入均值；
+    - 等权平均、不做再平衡、不含费用/滑点/税费。
+
+    Returns:
+        dict: as_of/until/entry_date/exit_date/bench_entry_open/bench_exit_close/
+        bench_return/n/missing/n_truncated/mean_return/median_return/excess/
+        win_rate/per_code（{code: {entry_date, exit_date, entry_open, exit_close,
+        return, excess, truncated}}）。无有效标的时均值/中位数/超额/胜率为 None。
+    """
+    as_of_s, until_s = str(as_of), str(until)
+    if not as_of_s or not until_s:
+        raise ResearchError("replay_performance: as_of / until 不能为空")
+    if until_s <= as_of_s:
+        raise ResearchError(f"replay_performance: until({until_s}) 必须晚于 as_of({as_of_s})")
+
+    def _window(seq: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        picked = [b for b in seq if as_of_s < str(b.get("date")) <= until_s]
+        return sorted(picked, key=lambda b: str(b["date"]))
+
+    bench = _window(bench_bars)
+    if len(bench) < 2:
+        raise ResearchError(
+            f"replay_performance: 基准在 ({as_of_s}, {until_s}] 只有 {len(bench)} 个交易日，不足 2 个"
+        )
+    b_entry, b_exit = bench[0], bench[-1]
+    bo, bc = _replay_positive(b_entry.get("open")), _replay_positive(b_exit.get("close"))
+    if bo is None or bc is None:
+        raise ResearchError("replay_performance: 基准入场开盘价或出场收盘价缺失/非正")
+    bench_ret = bc / bo - 1.0
+    exit_date = str(b_exit["date"])
+
+    per_code: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for raw in codes:
+        c = str(raw)
+        if c in per_code or c in missing:
+            continue
+        bs = _window(bars_by_code.get(c) or [])
+        if len(bs) < 2:
+            missing.append(c)
+            continue
+        e, x = bs[0], bs[-1]
+        o, cl = _replay_positive(e.get("open")), _replay_positive(x.get("close"))
+        if o is None or cl is None:
+            missing.append(c)
+            continue
+        ret = cl / o - 1.0
+        per_code[c] = {
+            "entry_date": str(e["date"]),
+            "exit_date": str(x["date"]),
+            "entry_open": o,
+            "exit_close": cl,
+            "return": ret,
+            "excess": ret - bench_ret,
+            "truncated": str(x["date"]) != exit_date,
+        }
+
+    rets = [v["return"] for v in per_code.values()]
+    n = len(rets)
+    out: dict[str, Any] = {
+        "as_of": as_of_s,
+        "until": until_s,
+        "entry_date": str(b_entry["date"]),
+        "exit_date": exit_date,
+        "bench_entry_open": bo,
+        "bench_exit_close": bc,
+        "bench_return": bench_ret,
+        "n": n,
+        "missing": missing,
+        "n_truncated": sum(1 for v in per_code.values() if v["truncated"]),
+    }
+    if n:
+        mean = sum(rets) / n
+        out.update(
+            {
+                "mean_return": mean,
+                "median_return": float(statistics.median(rets)),
+                "excess": mean - bench_ret,
+                "win_rate": sum(1 for r in rets if r > bench_ret) / n,
+                "per_code": per_code,
+            }
+        )
+    else:
+        out.update(
+            {"mean_return": None, "median_return": None, "excess": None, "win_rate": None, "per_code": {}}
+        )
     return out
 
 
