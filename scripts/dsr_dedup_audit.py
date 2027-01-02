@@ -196,6 +196,13 @@ def main() -> int:
     dir3, dates3 = _dim_trial_series(dims_by_date, fwd20, d3, a.top)
     ne3 = sampling.effective_n(dates3, 20, bidx)["n_eff"]
     res_3d = _dsr_pbo({"V0 现行" if k == "dir_current" else k: v for k, v in dir3.items()}, ne3, blocks=16)
+    # 官方 research --panel 同口径（1 + 30 组 Dirichlet 权重，按共同有效日期）
+    ne_off = sampling.effective_n(dir_dates, 20, bidx)["n_eff"]
+    res_official = _dsr_pbo(
+        {"V0 现行" if k == "dir_current" else k: v for k, v in dir_series.items()},
+        ne_off, blocks=16 if len(dir_dates) >= 32 else 10,
+    )
+    div_cov = ds["meta"].get("dividend_coverage", "未知")
 
     L: list[str] = []
     L.append("# 新底盘 DSR / PBO 与去重后试验数 M 核验")
@@ -205,16 +212,21 @@ def main() -> int:
     L.append("- 目的：把「试了多少组」从名义组数校正为**按逐日逐股打分输出去重后的独立方案家族数**，再据此重算多重检验折价。不改 `src/` 与 `config/rules.json`。")
     L.append("")
 
-    L.append("## 一、新底盘 `research --panel` 官方结果 vs 旧底盘")
+    L.append("## 一、`research --panel` 官方结果（当前统一四维护）vs 历史旧底盘")
     L.append("")
-    L.append("| 检验 | 旧底盘（09:04:32，R-18/R-19） | 新底盘（10:45:30，本次 `research --panel`） |")
-    L.append("| --- | --- | --- |")
-    L.append("| 生效维度 | 3 维（质量/成长/估值，35.3/29.4/35.3） | 4 维（30/25/30/15，2025 起有股东回报） |")
-    L.append("| 试验矩阵有效日期 | 36 期 | **23 期**（2024 年缺股息率，31 组方案共同有效日被截掉） |")
-    L.append("| DSR（M=31，门槛 0.95） | 0.4264（SR +0.091 vs SR* +0.124） | **0.290**（SR +0.088 vs SR* +0.214） |")
-    L.append("| PBO（CSCV 16 块，门槛 0.5） | 0.5087（证实过拟合） | **拒绝出数**：23 期 < 32 期门槛 |")
+    L.append("| 检验 | 旧底盘（09:04:32，R-18/R-19，三维） | 补指标后·2023 分红回补前（10:45:30，分段） | **当前统一四维护（本次 `research --panel`）** |")
+    L.append("| --- | --- | --- | --- |")
+    L.append(f"| 生效维度 | 3 维（质量/成长/估值，35.3/29.4/35.3） | 2024 三维 · 2025–2026 四维 | 4 维（30/25/30/15，全 36 期统一；分红覆盖 `{div_cov}`） |")
+    L.append(f"| 试验矩阵有效日期 | 36 期 | 23 期（2024 缺股息率被截） | **{res_official['periods']} 期**（31 组方案共同有效日） |")
+    L.append(f"| DSR（M=31，门槛 0.95） | 0.4264 | 0.290（23 期） | **{res_official['dsr_v0']['dsr']:.4f}**（V0；挑最优 {res_official['dsr_best']['dsr']:.4f}） |")
+    pbo_off_val = res_official["pbo"].get("pbo")
+    pbo_off = ("拒绝出数（期数不足 32）" if pbo_off_val is None else f"**{pbo_off_val:.4f}**")
+    pbo_off_bare = "拒绝出数" if pbo_off_val is None else f"{pbo_off_val:.4f}"
+    L.append(f"| PBO（CSCV 16 块，门槛 0.5） | 0.5087（证实过拟合） | 拒绝出数（23 < 32 期） | {pbo_off} |")
     L.append("")
-    L.append("> 关键口径提示：PBO 在新底盘「拒绝出数」不是风险消失，而是 4 维窗口把有效日期砍到 23 期、连 16 块×每块≥2 期的最低门槛都达不到。因此下面同时给出「剔除股东回报的同口径三维」结果，与旧 R-19 同尺比较。")
+    L.append("> 口径演进：回补 2023 分红后 `dividend_yield` 覆盖 2024–2026 全 36 期，"
+             "此前「2024 三维 / 2025–2026 四维」的口径分段与 PBO 拒绝出数均已消除，现可在同一把四维尺子上做全期检验；"
+             "下面同时给出「剔除股东回报的同口径三维」结果与旧 R-19 同尺对照。")
     L.append("")
 
     L.append("## 二、参数化冗余：名义 90 组到底有几个独立方案")
@@ -263,7 +275,7 @@ def main() -> int:
     L.append("")
     L.append(
         f"说明：去重后 M 从名义 132（或 90 网格）降到 **{manual_unique} 个人工方案**（SR* = {dv0['sr0']:.3f}，"
-        f"与官方 M=31 的 0.214 因有效日期集不同不直接相减）。去重矩阵的 PBO {pbd['pbo']:.4f} 未越过 0.5，"
+        f"与官方 M=31 的 {res_official['dsr_v0']['dsr']:.4f} 因有效日期集不同不直接相减）。去重矩阵的 PBO {pbd['pbo']:.4f} 未越过 0.5，"
         f"但同口径三维（与旧 R-19 同尺、36 期）PBO {p3['pbo']:.4f} 明确过线，且两种口径的 DSR 都远低于 0.95。"
         "因此**即使按最宽松的去重口径计数，也没有证据支持静态调权有效**。"
     )
@@ -271,7 +283,9 @@ def main() -> int:
 
     L.append("## 四、写入评审条款的数字")
     L.append("")
-    L.append(f"1. 新底盘 `research --panel`（4 维、23 期）：**DSR 0.2896 < 0.95**、PBO 拒绝出数（23 < 32 期）；同口径三维（36 期）**PBO {p3['pbo']:.4f}**、DSR {v3['dsr']:.4f}。")
+    L.append(f"1. 当前统一四维护 `research --panel`（4 维、{res_official['periods']} 期）：**DSR {res_official['dsr_v0']['dsr']:.4f} < 0.95**、"
+             f"PBO {pbo_off_bare}；"
+             f"同口径三维（{res_3d['periods']} 期）**PBO {p3['pbo']:.4f}**、DSR {v3['dsr']:.4f}。")
     L.append(f"2. 90 组网格去重后 **{grid_unique}** 个独立打分方案；「7/90 通过」去重后 **{len(robust_sigs)}** 个（2 种结构类型）；实际试过的全部人工方案去重后 **{manual_unique}** 个（含内置随机权重共 {all_unique_incl_dir}）。")
     L.append(f"3. 按去重 M={res_dedup['n_trials']} 重算：V0 DSR {dv0['dsr']:.4f}、最优方案 DSR {dbest['dsr']:.4f}、PBO {pbd['pbo']:.4f}（{blocks} 块）——均不支持替换默认权重。")
     L.append("")

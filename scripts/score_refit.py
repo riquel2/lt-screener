@@ -164,7 +164,10 @@ def load_dataset(panel_path: Path, rules_path: Path) -> dict:
         codes = sorted({c["code"] for v in data.values() for c in v})
         bars = panel.load_bars(conn, codes)
         bench = panel.load_bench(conn)
-        meta = {k: panel.get_meta(conn, k) or "" for k in ("built_at", "coverage_start", "coverage_end", "bench")}
+        meta = {
+            k: panel.get_meta(conn, k) or ""
+            for k in ("built_at", "coverage_start", "coverage_end", "bench", "dividend_coverage")
+        }
     finally:
         conn.close()
     return {
@@ -427,10 +430,22 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     total = ds["total_rows"] or 1
     zero_metrics = [k for k in RAW_METRICS if ds["cov"].get(k, 0) == 0]
     v2 = ds["cov"].get("dividend_yield", 0) > 0  # 补指标后新面板（四维生效）
+    div_cov = ds["meta"].get("dividend_coverage", "")
+    # 按信号年份核查股东回报维度覆盖率（与引擎 50% 维度门槛同口径），判断是否存在权重分段
+    seg_years: list[str] = []
+    if v2:
+        _wd = {k: float(v.get("weight", 1)) for k, v in rules_mod.dimensions(ds["rules"]).items()}
+        for _yr in sorted({d[:4] for d, rows in ds["data"].items() if rows}):
+            _crows = [c for d, rows in ds["data"].items() if d[:4] == _yr for c in rows]
+            if _crows and sum(1 for c in _crows if c["dims"].get("shareholder") is not None) < 0.5 * len(_crows):
+                seg_years.append(_yr)
+    unified = v2 and not seg_years
     L.append("## 一、现行评分实际由什么决定（不是它声称的那样）")
     L.append("")
-    if v2:
-        L.append("### 1.1 指标覆盖率：四个原 0 覆盖指标已接入，但股息率只在 2025–2026 有值")
+    if seg_years:
+        L.append(f"### 1.1 指标覆盖率：四个原 0 覆盖指标已接入，但股息率只在 {'/'.join(y for y in seg_years if y not in ('2023',)) or '部分年份'} 缺席")
+    elif v2:
+        L.append("### 1.1 指标覆盖率：四个原 0 覆盖指标已接入，2024–2026 全期四维生效")
     else:
         L.append("### 1.1 指标覆盖率：质量维度 5 个指标空了 3 个，股息率整列为空")
     L.append("")
@@ -448,11 +463,17 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
         L.append(f"| `{k}` | {owner.get(k, '')} | {n:,} | {n / total * 100:.1f}% |")
     L.append("")
     if v2:
+        tail = (
+            f"湖现金分红覆盖 `{div_cov}`，{seg_years[0]} 年及更早快照因 365 日窗口不完整缺席股东回报维度，"
+            f"**{seg_years[0]} 与其余年份不是同一把尺子**（见 1.2 分段权重表）。"
+            if seg_years else
+            f"湖现金分红覆盖 `{div_cov}`，所有有候选快照（2024–2026）的 365 日窗口均完整落入覆盖期，"
+            "**跨年同一把四维尺子，无需分段**。"
+        )
         L.append(
             "四个原 0 覆盖指标已接上数据源（净利率、经营现金流/净利润、资产负债率由财报三表派生；"
             "股息率由 corporate_actions 现金分红按 365 天滚动窗口计算），质量维度 5 项与股东回报 1 项全部生效。"
-            "但湖的现金分红只覆盖 2024-01-02 起，滚动窗口完整落在覆盖期内的快照从 2025-01 才开始，"
-            "**2024 与 2025–2026 不是同一把尺子**（见 1.2 分段权重表）。"
+            + tail
         )
     else:
         L.append(
@@ -504,9 +525,9 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     share_w = sum(w for dn, f, w, _ in eff_metric_rows if dn == "growth") * 100
     if v2:
         # 按信号年份逐段核算维度有效权重（引擎口径：候选池内维度非空占比 ≥ 50% 才参与重归一）
-        L.append("**分红窗口造成的权重分段（按信号年份、候选池口径核算）**：")
+        L.append("**按信号年份核算的维度有效权重（候选池口径）**：")
         L.append("")
-        L.append("| 信号年份 | 有候选快照数 | 维度有效权重 | 与 2025–2026 同尺？ |")
+        L.append("| 信号年份 | 有候选快照数 | 维度有效权重 | 与设计四维同尺？ |")
         L.append("| --- | ---: | --- | --- |")
         segs: dict[str, str] = {}
         for yr in sorted({d[:4] for d, rows in ds["data"].items() if rows}):
@@ -526,8 +547,12 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
             )
         L.append("")
         L.append(
-            "→ 分红率只在 2025–2026 参与打分，2024 年仍是三维重归一（质量 35.3 / 成长 29.4 / 估值 35.3），"
-            "2025–2026 才是设计上的四维 30/25/30/15。**跨年对比时不能把 2024 与 2025+ 当成同一套评分**。"
+            f"→ {'、'.join(seg_years)} 年股东回报维度缺席、走三维重归一（"
+            + " / ".join(f"{DIM_LABEL.get(k, k)} {wdim[k] / sum(wdim[a] for a in [x for x in dims_cfg if x != 'shareholder']) * 100:.1f}%" for k in dims_cfg if k != 'shareholder')
+            + "），其余年份才是设计上的四维 30/25/30/15。**跨年对比时不能把缺席年份与四维年份当成同一套评分**。"
+            if seg_years else
+            "→ 所有有候选的信号年份（2024–2026）均为设计上的四维 30/25/30/15，"
+            "**跨年同一把尺子，可直接合并口径对比与多重检验**。"
         )
     else:
         L.append(
@@ -740,8 +765,9 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     fm250 = fm_store.get((250, "全样本"), {})
     if v2:
         L.append(
-            "> 补指标后设计权重为 质量 30 : 成长 25 : 估值 30 : 股东回报 15（2024 年股东回报缺席 → 35.3 : 29.4 : 35.3）。"
-            f"半年维度 β：质量 {fm120.get('quality', (0, 0))[0] * 100:+.2f}%、成长 {fm120.get('growth', (0, 0))[0] * 100:+.2f}%、"
+            f"> 补指标后设计权重为 质量 30 : 成长 25 : 估值 30 : 股东回报 15"
+            + (f"（{'/'.join(seg_years)} 年股东回报缺席 → 35.3 : 29.4 : 35.3）。" if seg_years else "（全期四维生效）。")
+            + f"半年维度 β：质量 {fm120.get('quality', (0, 0))[0] * 100:+.2f}%、成长 {fm120.get('growth', (0, 0))[0] * 100:+.2f}%、"
             f"估值 {fm120.get('valuation', (0, 0))[0] * 100:+.2f}%、股东回报 {fm120.get('shareholder', (0, 0))[0] * 100:+.2f}%；"
             f"1 年：质量 {fm250.get('quality', (0, 0))[0] * 100:+.2f}%、成长 {fm250.get('growth', (0, 0))[0] * 100:+.2f}%、"
             f"估值 {fm250.get('valuation', (0, 0))[0] * 100:+.2f}%、股东回报 {fm250.get('shareholder', (0, 0))[0] * 100:+.2f}%。"
@@ -1117,8 +1143,10 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
             "1. **四个 0 覆盖指标已接上，但「一把尺子」还没统一**：net_margin / ocf_to_netprofit / debt_ratio / dividend_yield "
             f"覆盖率分别为 {ds['cov']['net_margin'] / total * 100:.1f}% / {ds['cov']['ocf_to_netprofit'] / total * 100:.1f}% / "
             f"{ds['cov']['debt_ratio'] / total * 100:.1f}% / {ds['cov']['dividend_yield'] / total * 100:.1f}%；"
-            "前三项激活了资产负债率与现金流背离两条排雷，候选池大幅收敛。但分红窗口只覆盖 2025–2026，"
-            "2024 年仍是三维 35.3/29.4/35.3，2025–2026 才是四维 30/25/30/15（见 1.2 分段表）。"
+            "前三项激活了资产负债率与现金流背离两条排雷，候选池大幅收敛。"
+            + (f"但分红窗口使 {'/'.join(seg_years)} 年仍是三维 35.3/29.4/35.3，其余年份才是四维 30/25/30/15（见 1.2 分段表）。"
+               if seg_years else
+               f"分红覆盖 `{div_cov}` 使 2024–2026 全部快照均为四维 30/25/30/15，一把尺子贯通全期（见 1.2 权重表）。")
         )
     else:
         L.append(
@@ -1220,9 +1248,11 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     )
     if v2:
         L.append(
-            "2. **口径已经补齐，下一步修「一把尺子」与非线性**："
-            "① 在报告与验收里明示 2024（三维）与 2025–2026（四维）权重分段，避免跨年对比误读；"
-            "② 补指标后排雷把候选池从 50,406 收敛到 31,030，需检查小池子下的尾部集中度与换手；"
+            "2. **口径补齐后下一步修非线性与集中度**："
+            + (f"① 在报告与验收里明示 {'/'.join(seg_years)}（三维）与其余年份（四维）权重分段，避免跨年对比误读；"
+               if seg_years else
+               "① 2023 分红回补后 2024–2026 已统一四维口径，可撤下跨年分段标签，按同尺做多重检验；")
+            + "② 补指标后排雷把候选池从 50,406 收敛到 31,030，需检查小池子下的尾部集中度与换手；"
             "③ 估值维度「线性奖励便宜」与 1 年实证反向，改为「只惩罚极端贵 + 中段给中性分」的影子口径观察。"
         )
     else:
@@ -1289,8 +1319,9 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
     if v2:
         sum_lines.append(
             f"1. **现行分数实际是什么**：4 个原 0 覆盖指标已接入，11 项指标生效（{eff_desc}）；"
-            "但分红窗口只覆盖 2025–2026，2024 年有效权重为 质量 35.3 / 成长 29.4 / 估值 35.3，"
-            "2025–2026 才是设计上的 30/25/30/15，跨年不是同一把尺子。"
+            + (f"但分红窗口使 {'/'.join(seg_years)} 年有效权重为 质量 35.3 / 成长 29.4 / 估值 35.3，其余年份才是 30/25/30/15，跨年不是同一把尺子。"
+               if seg_years else
+               f"分红覆盖 `{div_cov}` 使 2024–2026 全部有候选快照统一为设计上的 30/25/30/15，跨年同一把尺子。")
         )
         sum_lines.append(
             f"2. **高权重维度方向与收益仍不匹配**：毛利率 IC {_ic_txt('gross_margin')}、ROE {_ic_txt('roe')}；"
@@ -1298,8 +1329,9 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
             f"估值（正分=便宜）β 1 年 {_beta_txt(250, 'valuation')}。"
         )
         sum_lines.append(
-            f"3. **营收增速依然是唯一跨年偏正的因子**：IC {_ic_txt('revenue_yoy')}，但成长维度权重仅 25%（2025–2026）/ 29.4%（2024），"
-            f"行业中性 + 与净利各半把成长维度 IC 稀释到 {_ic_txt('dim:growth')}。"
+            f"3. **营收增速依然是唯一跨年偏正的因子**：IC {_ic_txt('revenue_yoy')}，但成长维度权重仅"
+            + (" 25%（四维年份）/ 29.4%（三维年份），" if seg_years else " 25%，")
+            + f"行业中性 + 与净利各半把成长维度 IC 稀释到 {_ic_txt('dim:growth')}。"
         )
     else:
         sum_lines.append(
@@ -1328,7 +1360,9 @@ def build_report(ds: dict, feats: dict, fwd_by_h: dict[int, dict], horizons: lis
         f"能在 2024/2025/2026 三个信号年份半年期都为正且 1 年期为正；{wf_txt}。"
     )
     sum_lines.append(
-        "6. **建议**：不静态替换默认权重；先明确分红权重分段、把「维度级行业中性开关」与「估值只罚极端贵」放影子组合观察，"
+        "6. **建议**：不静态替换默认权重；"
+        + ("先明确分红权重分段、" if seg_years else "在已统一的四维口径上、")
+        + "把「维度级行业中性开关」与「估值只罚极端贵」放影子组合观察，"
         "并把综合分定位为「避开底部 D10」的风控排序，而不是「从最高分里挑 Top」。"
     )
     sum_lines.append("")
