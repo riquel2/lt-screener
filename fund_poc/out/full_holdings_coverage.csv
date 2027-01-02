@@ -1,0 +1,11 @@
+﻿fund_code,name,full_periods,truncated_periods,coverage_rate,max_consecutive_missing,alert
+002001,华夏回报混合A,1,10,0.091,8,FULL_PERIOD_DROUGHT
+070002,嘉实增长混合A,6,5,0.545,3,FULL_PERIOD_DROUGHT
+161005,富国天惠成长混合(LOF)A,0,11,0.0,11,FULL_PERIOD_DROUGHT
+163402,兴全趋势投资混合(LOF)A,5,6,0.455,4,FULL_PERIOD_DROUGHT
+160505,博时主题行业混合(LOF),0,11,0.0,11,FULL_PERIOD_DROUGHT
+110022,易方达消费行业股票A,9,2,0.818,1,-
+260108,景顺长城新兴成长混合A,8,3,0.727,2,FULL_PERIOD_DROUGHT
+519069,汇添富价值精选混合A,6,5,0.545,3,FULL_PERIOD_DROUGHT
+017419,华商创新医疗混合(已清盘),4,0,1.0,0,-
+010850,海富通富利三个月持有A(已清盘),0,8,0.0,8,FULL_PERIOD_DROUGHT

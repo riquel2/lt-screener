@@ -51,8 +51,10 @@
 - `scripts/poc_universe_v1.py` — 宇宙表 v1：时间戳快照 + 生命周期登记（lifecycle_registry.json）+ PIT 查询
 - `scripts/poc_adjusted_nav.py` — 净值抓取 + 复权重建 + 四重验证
 - `scripts/poc_holdings.py` — 持仓接口口径实测（分表落盘）
+- `scripts/poc_holdings_coverage.py` — 全量持仓非截断期覆盖率统计（扩库稀疏性基线，50 只复用）
 - `scripts/holdings_guard.py` — 持仓硬隔离守卫（代码层强制口径关）
 - `scripts/poc_scale_probe.py` — 规模/申赎反身性字段探查
+- `scripts/scale_ledger.py` — 规模前瞻台账（每季去重归档，append-only；每季与股票端面板同步运行）
 - `out/` — 快照 CSV、复权净值、探查结果、验收报告
 - `sample.json` — 10 只样本选样记录
 - `lifecycle_registry.json` — 生命周期事件登记表（清盘/合并，带来源标签）

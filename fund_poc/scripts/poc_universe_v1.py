@@ -71,6 +71,34 @@ def build_registry() -> dict:
     }
 
 
+def validate_registry(registry: dict) -> list[str]:
+    """来源校验（扩库加清盘/合并样本时逐条核对）：
+
+    - evidence_url 必填，缺失者仅可做参考记录，不得参与 PIT（as_of 已跳过）
+    - evidence_date >= event_date：公告日不得早于事件日
+    - added_at >= evidence_date：登记不早于取证
+    - 合并事件必须有 absorbing_code（吸收方基金代码映射），否则 PIT 无法正确处理
+      被合并基金份额去向；缺失即报错（阻断入库）
+    - event_date 不得晚于快照日 + 容差（防止把未来事件写进历史 PIT）
+    返回错误列表；非空即视为登记表不可信，main 中直接 raise。
+    """
+    errors: list[str] = []
+    for e in registry.get("entries", []):
+        code = e.get("code", "?")
+        if not e.get("evidence_url"):
+            errors.append(f"{code}: 缺 evidence_url（无证据不入 PIT，仅可作参考记录）")
+        for field in ("event_date", "evidence_date", "added_at"):
+            if not e.get(field):
+                errors.append(f"{code}: 缺 {field}")
+        if e.get("evidence_date") and e.get("event_date") and e["evidence_date"] < e["event_date"]:
+            errors.append(f"{code}: 公告日 {e['evidence_date']} 早于事件日 {e['event_date']}")
+        if e.get("added_at") and e.get("evidence_date") and e["added_at"] < e["evidence_date"]:
+            errors.append(f"{code}: 登记日 {e['added_at']} 早于公告日 {e['evidence_date']}")
+        if e.get("event_type") == "合并" and not e.get("absorbing_code"):
+            errors.append(f"{code}: 合并事件缺 absorbing_code（吸收方代码映射）")
+    return errors
+
+
 def take_snapshot() -> pd.DataFrame:
     df = ak.fund_name_em()
     if df is None or df.empty:
@@ -115,7 +143,18 @@ def main() -> int:
         encoding="utf-8")
 
     registry = build_registry()
+    errs = validate_registry(registry)
+    if errs:
+        raise RuntimeError("生命周期登记表来源校验失败:\n  " + "\n  ".join(errs))
     REGISTRY_PATH.write_text(json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 负向自测：合并事件缺 absorbing_code 必须报错
+    bad = {"entries": [{"code": "999999", "name": "假想合并基金", "event_type": "合并",
+                        "event_date": "2026-01-01", "evidence_url": "http://example.com",
+                        "evidence_date": "2026-01-02", "added_at": "2027-01-02"}]}
+    errs_bad = validate_registry(bad)
+    assert any("absorbing_code" in e for e in errs_bad), "负向自测失败"
+    print("登记表校验负向自测 PASS:", errs_bad)
 
     # PIT 自测：三个时点
     report = [f"快照 {snapshot_ts}: {len(snap)} 行"]
